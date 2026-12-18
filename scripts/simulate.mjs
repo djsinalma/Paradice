@@ -1,0 +1,186 @@
+// Plays PARADICE games against a running dev server (npm run dev) and checks the rules.
+//   node scripts/simulate.mjs [http://localhost:8787]
+// Uses the admin API (ADMIN_TOKEN=dev-admin in .dev.vars) to shorten the timers, and restores them after.
+import assert from "node:assert/strict";
+
+const BASE = process.argv[2] || "http://localhost:8787";
+const ADMIN = { authorization: "Bearer dev-admin", "content-type": "application/json" };
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+class Bot {
+  constructor(name) { this.name = name; this.state = null; this.errors = []; this.states = []; }
+  async join(code, { present = false } = {}) {
+    this.ws = new WebSocket(`${BASE.replace("http", "ws")}/api/rooms/${code}/ws`);
+    await new Promise((res, rej) => { this.ws.onopen = res; this.ws.onerror = rej; });
+    this.ws.onmessage = (e) => {
+      const m = JSON.parse(e.data);
+      if (m.t === "state") { this.state = m; this.states.push(m); if (this.onState) this.onState(m); }
+      else if (m.t === "welcome") this.pid = m.pid;
+      else if (m.t === "error") this.errors.push(m);
+    };
+    this.send(present ? { t: "present" } : { t: "join", name: this.name });
+    await this.until(() => this.state);
+  }
+  send(m) { this.ws.send(JSON.stringify(m)); }
+  async until(fn, ms = 15000) {
+    const t0 = Date.now();
+    while (!fn()) { if (Date.now() - t0 > ms) throw new Error(`${this.name}: timeout waiting`); await sleep(15); }
+  }
+  me() { return this.state.players.find((p) => p.id === this.pid); }
+}
+
+async function settings(patch) {
+  const cur = await fetch(`${BASE}/api/admin/settings`, { headers: ADMIN }).then((r) => r.json());
+  const next = structuredClone(cur.settings);
+  for (const [g, v] of Object.entries(patch)) Object.assign(next[g], v);
+  await fetch(`${BASE}/api/admin/settings`, { method: "PUT", headers: ADMIN, body: JSON.stringify(next) });
+  return cur.settings;
+}
+const room = async () => (await fetch(`${BASE}/api/rooms`, { method: "POST" }).then((r) => r.json())).code;
+
+const old = await settings({ timers: { rollSeconds: 1, turnSeconds: 30, revealSeconds: 1, chaosSeconds: 1, roundEndSeconds: 1 }, dice: { start: 3, max: 4 } });
+let failed = false;
+try {
+  // ---- a 3-round Pure Chaos championship with 4 players and a TV ----
+  const code = await room();
+  const bots = ["Ana", "Ben", "Cy", "Dee"].map((n) => new Bot(n));
+  for (const b of bots) await b.join(code);
+  const tv = new Bot("TV"); await tv.join(code, { present: true });
+  const host = bots[0];
+  host.send({ t: "setup", mode: "chaos", rounds: 3, party: true });
+  await host.until(() => host.state.setup.mode === "chaos" && host.state.setup.rounds === 3);
+  host.send({ t: "start" });
+  await host.until(() => host.state.phase === "roll");
+  console.log("✓ game started");
+
+  // Secrets: a phone only ever gets its own dice; the TV gets none; nobody sees others' dice before a reveal.
+  const r0 = host.state.round;
+  for (const b of bots) assert.equal(b.state.myDice.length, 3, "own dice");
+  assert.equal(tv.state.myDice, null, "TV has no dice");
+  assert.equal(tv.state.round.show, null, "no reveal yet");
+  assert.ok(!JSON.stringify(tv.state).includes('"dice":{'), "no dice map leaks");
+  console.log("✓ dice stay secret");
+
+  await host.until(() => host.state.phase === "bid");
+  const turnBot = () => bots.find((b) => b.pid === host.state.round.turn);
+  // Out of turn and bad bids are refused.
+  const notTurn = bots.find((b) => b.pid !== host.state.round.turn);
+  notTurn.send({ t: "bid", q: 1, f: 2 }); await notTurn.until(() => notTurn.errors.some((e) => e.code === "not_turn"));
+  const t = turnBot();
+  t.send({ t: "bluff" }); await t.until(() => t.errors.some((e) => e.code === "no_bid"));
+  t.send({ t: "bid", q: 1, f: 1 }); await t.until(() => t.errors.some((e) => e.code === "bad_bid"));
+  t.send({ t: "bid", q: 99, f: 3 }); await t.until(() => t.errors.filter((e) => e.code === "bad_bid").length >= 2);
+  t.send({ t: "bid", q: 2, f: 4 }); await host.until(() => host.state.round.bid?.q === 2);
+  const t2 = turnBot();
+  t2.send({ t: "bid", q: 2, f: 3 }); await t2.until(() => t2.errors.some((e) => e.code === "low_bid"));
+  t2.send({ t: "bid", q: 2, f: 5 }); await host.until(() => host.state.round.bid?.f === 5);
+  assert.notEqual(host.state.round.turn, t2.pid, "turn moves on");
+  console.log("✓ bids: turn order, raises, refusals");
+
+  // Play it out. Bots raise, BLUFF and EXACTLY at random. Every reveal is checked against the dice on the table.
+  let shows = 0, chaosClaims = 0, exacts = 0;
+  const seen = new Set();
+  tv.onState = (s) => {
+    const r = s.round;
+    if (!r) return;
+    if (s.phase !== "reveal" || !r.show) return;
+    const key = `${r.no}:${r.hand}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    shows++;
+    const sh = r.show;
+    const count = Object.values(sh.dice).flat().filter((d) => d === sh.bid.f || d === 1).length;
+    assert.equal(sh.count, count, "count includes ones as wild");
+    if (sh.kind === "bluff") {
+      assert.equal(sh.correct, count >= sh.bid.q);
+      assert.equal(sh.loser, sh.correct ? sh.caller : sh.bidder, "bluff loser");
+    } else {
+      exacts++;
+      assert.equal(sh.correct, count === sh.bid.q);
+      assert.equal(sh.gainer, sh.correct ? sh.caller : null);
+      assert.equal(sh.loser, sh.correct ? null : sh.caller);
+    }
+    if (sh.out) {
+      assert.ok(r.out.includes(sh.out), "knocked out");
+      if (sh.claimedBy) {
+        chaosClaims++;
+        const other = sh.kind === "bluff" ? (sh.loser === sh.caller ? sh.bidder : sh.caller) : sh.bidder;
+        assert.equal(sh.claimedBy, other, "the other side of the showdown claims the soul");
+        assert.equal(s.players.find((p) => p.id === sh.claimedBy).dice, sh.dice[sh.claimedBy].length + 1, "claimed die added");
+      }
+    }
+  };
+  // Starter rule check: the first bid of every hand comes from the right player.
+  const play = (b) => {
+    b.onState = (s) => {
+      if (s.phase !== "bid" || s.round.turn !== b.pid) return;
+      const key = `${s.round.no}:${s.round.hand}:${s.round.bids.length}`;
+      if (b.last === key) return; b.last = key;
+      const bid = s.round.bid;
+      setTimeout(() => {
+        const x = Math.random();
+        if (bid && (x < 0.4 || bid.q >= s.round.total)) b.send({ t: "bluff" });
+        else if (bid && x < 0.55) b.send({ t: "exactly" });
+        else b.send({ t: "bid", q: bid ? bid.q + 1 : 1, f: bid ? bid.f : 2 + Math.floor(Math.random() * 5) });
+      }, 20);
+    };
+  };
+  bots.forEach(play);
+  // nudge whoever is on turn now
+  const cur = turnBot(); cur.send({ t: "bluff" });
+
+  // Track starters across hands.
+  let lastShow = null, starterChecks = 0;
+  const tvStates = tv.states;
+  await host.until(() => host.state.phase === "final", 120000);
+  for (const s of tvStates) {
+    const r = s.round;
+    if (!r) continue;
+    if (s.phase === "reveal" && r.show) lastShow = { show: r.show, no: r.no, hand: r.hand, active: r.active, seats: r.seats };
+    if (s.phase === "roll" && lastShow && r.no === lastShow.no && r.hand === lastShow.hand + 1) {
+      const sh = lastShow.show;
+      let want = sh.gainer ?? sh.loser;
+      if (sh.out) { const i = r.seats.indexOf(sh.out); for (let k = 1; k <= r.seats.length; k++) { const id = r.seats[(i + k) % r.seats.length]; if (r.active.includes(id)) { want = id; break; } } }
+      assert.equal(r.turn, want, `hand ${r.hand} opens with the right player`);
+      starterChecks++;
+    }
+  }
+  // Championship: round 2+ champion +1 die, first to fall -1.
+  let champChecks = 0;
+  for (let n = 2; n <= 3; n++) {
+    const st = tvStates.find((s) => s.round?.no === n);
+    const prev = st.history[n - 2];
+    assert.equal(st.round.start[prev.winner], 4, "champion starts with an extra die");
+    if (prev.out[0]) assert.equal(st.round.start[prev.out[0]], 2, "first to fall starts with one less");
+    champChecks++;
+  }
+  const fin = host.state;
+  assert.equal(fin.history.length, 3, "3 rounds played");
+  const wins = fin.players.reduce((n, p) => n + p.wins, 0);
+  assert.equal(wins, 3, "one winner per round");
+  assert.ok(fin.players.some((p) => p.sips > 0), "party rules: sips for knocked-out players");
+  console.log(`✓ ${shows} reveals checked (${exacts} EXACTLY, ${chaosClaims} souls claimed), ${starterChecks} hand openers, ${champChecks} championship bonus/malus`);
+  console.log(`✓ final: ${fin.standings.map((id) => fin.players.find((p) => p.id === id).name).join(" > ")}, shot: ${fin.shot.map((id) => fin.players.find((p) => p.id === id).name).join(", ") || "nobody"}`);
+  for (const b of [...bots, tv]) b.ws.close();
+
+  // ---- time's up: the clock plays for an idle player ----
+  await settings({ timers: { turnSeconds: 2 } });
+  const code2 = await room();
+  const a = new Bot("Idle1"), b2 = new Bot("Idle2");
+  await a.join(code2); await b2.join(code2);
+  a.send({ t: "setup", rounds: 1, mode: "normal" });
+  a.send({ t: "start" });
+  await a.until(() => a.state.phase === "bid");
+  await a.until(() => a.state.round.bid?.auto, 8000);
+  await a.until(() => a.state.round.bids.length >= 2 || a.state.phase === "reveal", 8000);
+  console.log("✓ the clock opens and raises for idle players");
+  // Kick mid-round ends the round cleanly.
+  a.send({ t: "kick", pid: b2.pid });
+  await a.until(() => a.state.phase === "roundEnd" || a.state.phase === "final" || a.state.phase === "reveal", 8000);
+  await a.until(() => a.state.phase === "final", 8000);
+  assert.equal(a.state.standings[0], a.pid);
+  console.log("✓ kick mid-round: last player standing wins");
+  a.ws.close(); b2.ws.close();
+} catch (e) { failed = true; console.error("✗", e); }
+finally { await settings(old); }
+process.exit(failed ? 1 : 0);

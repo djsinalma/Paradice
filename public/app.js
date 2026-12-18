@@ -1,0 +1,1094 @@
+// PARADICE client. Vanilla JS, no build step. All game logic lives on the server;
+// this file only renders state and sends player actions.
+
+// Must match src/build.ts. A different server build makes the page reload itself.
+const BUILD = "2026-12-18.1";
+
+import * as Fx from "/fx.js?v=2026-12-18.1";
+// Sin Alma Radio lives on sinlash (one playlist for all the games).
+Fx.setRadio("https://sinlash.sinalma-official.workers.dev/audio/radio.json");
+
+const $app = document.getElementById("app");
+const $toast = document.getElementById("toast");
+const params = new URLSearchParams(location.search);
+// When embedded in the shop, the theme passes the page URL so invite links point to the shop.
+const SHARE_BASE = params.get("share") || location.origin + location.pathname;
+
+let ws = null;
+let state = null;
+let session = null; // { code, pid, token, name }
+let clockOffset = 0;
+let screenKey = "";
+let retry = 0;
+let retryTimer = null;
+let wantSocket = false;
+let ui = { confettiGame: null };
+
+// ---- helpers ------------------------------------------------------------------
+function h(tag, attrs = {}, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v == null || v === false) continue;
+    if (k === "class") el.className = v;
+    else if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else if (k === "html") el.innerHTML = v; // only ever used with static strings
+    else el.setAttribute(k, v === true ? "" : v);
+  }
+  for (const kid of kids.flat()) if (kid != null && kid !== false) el.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
+  return el;
+}
+const pad2 = (n) => String(n).padStart(2, "0");
+const me = () => state?.players.find((p) => p.id === state.me);
+const isHost = () => state && state.hostId === state.me;
+const avatar = (p, size) => p.avatar
+  ? h("img", { class: `avatar avatar--img${size ? " avatar--" + size : ""}`, src: avSrc(p.avatar), alt: "", "aria-hidden": "true" })
+  : h("span", { class: `avatar c${p.color % 8}`, "aria-hidden": "true" }, (p.name || "?")[0].toUpperCase());
+
+// Avatar art URL, versioned so phones never keep showing an old drawing.
+function avSrc(id) { return `/img/avatars/${id}.webp?v=${BUILD}`; }
+const CROWN_SVG = '<svg viewBox="0 0 24 18" aria-hidden="true"><path d="M2 16 L1 4 L7 9 L12 1 L17 9 L23 4 L22 16Z" fill="#ffd84a" stroke="#121212" stroke-width="1.6" stroke-linejoin="round"/><circle cx="12" cy="11" r="1.8" fill="#fc048c"/></svg>';
+function crownIcon(cls = "") { const el = h("span", { class: `crown ${cls}` }); el.innerHTML = CROWN_SVG; return el; }
+// Devil horns for the Biggest Sinner, a halo for the Saint.
+const HORNS_SVG = '<svg viewBox="0 0 32 18" aria-hidden="true"><path d="M3 17 C2 9 4 3 9 1 C8 6 9 10 13 14Z" fill="#fc048c" stroke="#121212" stroke-width="1.6" stroke-linejoin="round"/><path d="M29 17 C30 9 28 3 23 1 C24 6 23 10 19 14Z" fill="#fc048c" stroke="#121212" stroke-width="1.6" stroke-linejoin="round"/></svg>';
+const HALO_SVG = '<svg viewBox="0 0 32 14" aria-hidden="true"><ellipse cx="16" cy="7" rx="13" ry="4.5" fill="none" stroke="#121212" stroke-width="5"/><ellipse cx="16" cy="7" rx="13" ry="4.5" fill="none" stroke="#ffd84a" stroke-width="2.6"/></svg>';
+function hornsIcon(cls = "") { const el = h("span", { class: `crown horns ${cls}` }); el.innerHTML = HORNS_SVG; return el; }
+function haloIcon(cls = "") { const el = h("span", { class: `crown halo ${cls}` }); el.innerHTML = HALO_SVG; return el; }
+
+// Character-select roster (art in /img/avatars, film renders, see scripts/avatars.mjs for ids).
+const ROSTER = [
+  {
+    "id": "sin-alma",
+    "name": "Sin Alma",
+    "tag": "your idol's favorite dj. born to sin!",
+    "crown": "king"
+  },
+  {
+    "id": "fur-fifi",
+    "name": "SixSeven",
+    "tag": "Arrived Friday, leaves Tuesday",
+    "crown": "queen"
+  },
+  {
+    "id": "tracksuit-tobi",
+    "name": "Parasexx",
+    "tag": "Whistle at every drop",
+    "crown": "king"
+  },
+  {
+    "id": "kinky-karo",
+    "name": "Kinky K",
+    "tag": "Knows every darkroom by name, position and taste.",
+    "crown": "queen"
+  },
+  {
+    "id": "latex-lana",
+    "name": "Latex Lana",
+    "tag": "Dress code is a lifestyle",
+    "crown": "queen"
+  },
+  {
+    "id": "afterhours-andy",
+    "name": "Afterhours Arti",
+    "tag": "Still going, somehow",
+    "crown": "king"
+  },
+  {
+    "id": "wodka-willy",
+    "name": "Wodka Willy",
+    "tag": "Just one more round",
+    "crown": "king"
+  },
+  {
+    "id": "hinge-heidi",
+    "name": "Hinge Heidi",
+    "tag": "Swiping between sets",
+    "crown": "queen"
+  },
+  {
+    "id": "poly-pascal",
+    "name": "Poly Pascal",
+    "tag": "Brought his partner, her partner and their partner",
+    "crown": "king"
+  },
+  {
+    "id": "horny-hannah",
+    "name": "Horny Hannah",
+    "tag": "Already flirting with the bouncer",
+    "crown": "queen"
+  },
+  {
+    "id": "sidequest-simon",
+    "name": "Sidequest Simon",
+    "tag": "Went for a lighter, came back with a band",
+    "crown": "king"
+  },
+  {
+    "id": "promiscuous-phil",
+    "name": "Promiscuous P",
+    "tag": "Shirt off by the second drop",
+    "crown": "king"
+  },
+  {
+    "id": "acrobatic-anna",
+    "name": "Acrobatic Anna",
+    "tag": "Best moves, right behind the decks",
+    "crown": "queen"
+  },
+  {
+    "id": "rambling-rosalie",
+    "name": "Rambling Rosalie",
+    "tag": "Long story short... it's not short",
+    "crown": "queen"
+  },
+  {
+    "id": "ursa",
+    "name": "Kuma",
+    "tag": "Free hugs, all night long",
+    "crown": "queen"
+  },
+  {
+    "id": "vesper",
+    "name": "Vesper",
+    "tag": "Only comes out after dark",
+    "crown": "queen"
+  }
+];
+
+
+function toast(msg, ms = 2600) {
+  $toast.textContent = msg;
+  $toast.hidden = false;
+  clearTimeout(toast.t);
+  toast.t = setTimeout(() => ($toast.hidden = true), ms);
+}
+
+function saveSession() { if (session) localStorage.setItem("pdice:" + session.code, JSON.stringify(session)); localStorage.setItem("pdice:name", session?.name || ""); }
+function loadSession(code) { try { return JSON.parse(localStorage.getItem("pdice:" + code) || "null"); } catch { return null; } }
+
+function send(msg) { if (ws?.readyState === 1) ws.send(JSON.stringify(msg)); else toast("Reconnecting…"); }
+
+// ---- connection ---------------------------------------------------------------
+function connect() {
+  wantSocket = true;
+  clearTimeout(retryTimer);
+  if (ws && ws.readyState <= 1) { ws.onclose = null; ws.close(); }
+  const proto = location.protocol === "https:" ? "wss" : "ws";
+  ws = new WebSocket(`${proto}://${location.host}/api/rooms/${session.code}/ws`);
+  ws.onopen = () => {
+    retry = 0;
+    ws.send(JSON.stringify(session.present ? { t: "present" } : { t: "join", name: session.name, pid: session.pid, token: session.token }));
+  };
+  ws.onmessage = (e) => {
+    const msg = JSON.parse(e.data);
+    if (msg.build && msg.build !== BUILD) {
+      // Old page open in a tab: reload once to get the current game.
+      const key = "pdice:reloaded:" + msg.build;
+      if (!sessionStorage.getItem(key)) { sessionStorage.setItem(key, "1"); location.reload(); return; }
+    }
+    if (msg.t === "welcome" && msg.screen) { /* Presentation Mode: nothing to remember */ }
+    else if (msg.t === "welcome") { session.pid = msg.pid; session.token = msg.token; saveSession(); }
+    else if (msg.t === "state") {
+      clockOffset = msg.serverNow - Date.now();
+      const prev = state;
+      state = msg;
+      render(prev);
+      fxOnState(prev, state);
+    }
+    else if (msg.t === "error") {
+      if (msg.code === "no_room" || msg.code === "full") { leave(); toast(msg.message, 4000); }
+      else toast(msg.message);
+    } else if (msg.t === "kicked") { leave(); toast("The host removed you from the room."); }
+      };
+  ws.onclose = (e) => {
+    if (!wantSocket || e.code === 4404 || e.code === 4000 || e.code === 4410) return;
+    retry++;
+    retryTimer = setTimeout(connect, Math.min(8000, 500 * 2 ** retry));
+  };
+}
+
+function leave() {
+  wantSocket = false;
+  ws?.close();
+  if (session && !session.present) localStorage.removeItem("pdice:" + session.code);
+  session = null; state = null; screenKey = "";
+  Fx.radio(false); Fx.setRole("phone");
+  document.body.classList.remove("is-present", "is-present-lobby");
+  history.replaceState(null, "", location.pathname + (params.get("share") ? "?share=" + encodeURIComponent(params.get("share")) : ""));
+  renderHome();
+}
+
+async function joinRoom(code, name) {
+  code = code.toUpperCase().replace(/[^A-Z]/g, "");
+  if (code.length !== 4) return toast("Room codes have 4 letters.");
+  const res = await fetch(`/api/rooms/${code}`).then((r) => r.json()).catch(() => null);
+  if (!res?.exists) return toast("Room not found. Check the code.");
+  const prev = loadSession(code);
+  session = prev && prev.pid ? { ...prev, name: name || prev.name } : { code, name };
+  saveSession();
+  const u = new URL(location.href); u.searchParams.set("room", code); history.replaceState(null, "", u);
+  connect();
+}
+
+async function createRoom(name) {
+  const res = await fetch("/api/rooms", { method: "POST" }).then((r) => r.json()).catch(() => null);
+  if (!res?.code) return toast("Couldn't open a room. Try again.");
+  await joinRoom(res.code, name);
+}
+
+// ---- timer loop -----------------------------------------------------------------
+function tick() {
+  requestAnimationFrame(tick);
+  frame();
+  if (!state?.phaseEndsAt) return;
+  const left = Math.max(0, state.phaseEndsAt - (Date.now() + clockOffset));
+  const total = tick.total || 1;
+  document.querySelectorAll("[data-timer-bar]").forEach((b) => {
+    b.style.transform = `scaleX(${Math.min(1, left / total)})`;
+    b.classList.toggle("low", left < 10000);
+  });
+  document.querySelectorAll("[data-secs]").forEach((s) => {
+    const n = Math.ceil(left / 1000);
+    s.textContent = n;
+    s.classList.toggle("low", n <= 10);
+  });
+  fxTick(Math.ceil(left / 1000));
+}
+requestAnimationFrame(tick);
+
+function confetti() {
+  const box = h("div", { class: "confetti", "aria-hidden": "true" });
+  const colors = ["#fc048c", "#00e0ff", "#ffffff", "#fc048c"];
+  for (let i = 0; i < 70; i++) {
+    const s = h("i");
+    s.style.left = Math.random() * 100 + "vw";
+    s.style.background = colors[i % colors.length];
+    s.style.animationDuration = 2.2 + Math.random() * 2.5 + "s";
+    s.style.animationDelay = Math.random() * 0.8 + "s";
+    box.append(s);
+  }
+  document.body.append(box);
+  setTimeout(() => box.remove(), 6000);
+}
+
+
+
+// QR code with the invite link: friends scan it with their camera and land on the join screen.
+function qrBox(url) {
+  if (typeof qrcode !== "function") return null;
+  const qr = qrcode(0, "M");
+  qr.addData(url);
+  qr.make();
+  const n = qr.getModuleCount(), m = 2;
+  let d = "";
+  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) if (qr.isDark(y, x)) d += `M${x + m} ${y + m}h1v1h-1z`;
+  const box = h("figure", { class: "qr", role: "button", tabindex: "0", title: "Show big", onclick: () => qrFull(box.querySelector("svg").outerHTML) });
+  box.innerHTML = `<svg viewBox="0 0 ${n + 2 * m} ${n + 2 * m}" shape-rendering="crispEdges" role="img" aria-label="QR code to join room ${state.code}"><rect width="100%" height="100%" fill="#fff"/><path d="${d}" fill="#121212"/></svg>`;
+  box.append(h("figcaption", { class: "label" }, "scan to join · no typing"));
+  return box;
+}
+function qrFull(svg) {
+  const el = h("div", { class: "qr-full", onclick: () => el.remove() },
+    h("span", { class: "eyebrow" }, "scan to join"), h("div", { class: "qr-full__code", html: svg }),
+    h("span", { class: "code-box__code" }, state.code), h("span", { class: "muted" }, "Tap anywhere to close"));
+  document.body.append(el);
+}
+
+
+// ---- Presentation Mode ------------------------------------------------------------------
+// A big screen (TV, beamer, laptop on HDMI) that watches a room without playing: room code + QR,
+// the bids, the big reveal with every die, the standings. Players keep using their phones.
+const TV_SVG = '<svg viewBox="0 0 24 20" aria-hidden="true"><rect x="1.5" y="1.5" width="21" height="13" rx="2" fill="none" stroke="currentColor" stroke-width="2.2"/><path d="M7 19h10M12 15v4" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/><path d="M6 6h4M6 9.5h7" stroke="#fc048c" stroke-width="2" stroke-linecap="round"/></svg>';
+function tvIcon(cls = "") { const el = h("span", { class: `tv ${cls}` }); el.innerHTML = TV_SVG; return el; }
+const presentUrl = (code) => `${location.origin}/?present=${code}${params.get("share") ? "&share=" + encodeURIComponent(params.get("share")) : ""}`;
+const joinUrl = () => `${SHARE_BASE}${SHARE_BASE.includes("?") ? "&" : "?"}room=${state.code}`;
+const shortUrl = (u) => { try { const x = new URL(u); return (x.host + x.pathname).replace(/\/$/, ""); } catch { return u; } };
+function qrSvg(text) {
+  if (typeof qrcode !== "function") return "";
+  const qr = qrcode(0, "M"); qr.addData(text); qr.make();
+  const n = qr.getModuleCount(), q = 2;
+  let d = "";
+  for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) if (qr.isDark(r, c)) d += `M${c + q} ${r + q}h1v1h-1z`;
+  return `<svg viewBox="0 0 ${n + q * 2} ${n + q * 2}" shape-rendering="crispEdges" role="img" aria-label="QR code to join"><rect width="100%" height="100%" fill="#fff"/><path d="${d}" fill="#121212"/></svg>`;
+}
+
+// Chip in the phone lobby: open the room on a TV, and see whether a screen is connected.
+function presentChip() {
+  const on = (state.screens || 0) > 0;
+  return h("div", { class: `present-chip ${on ? "is-on" : ""}` },
+    tvIcon(),
+    h("span", { class: "present-chip__txt" }, h("b", {}, "Presentation Mode"), h("span", { class: "muted" }, on ? " · screen connected" : " · show the game on a TV or beamer")),
+    h("a", { class: "btn btn--ghost btn--small", href: presentUrl(state.code), target: "_blank", rel: "noopener" }, on ? "Open again" : "Open"));
+}
+
+function renderPresentSetup() {
+  $app.replaceChildren();
+  document.body.classList.add("is-home");
+  const codeIn = h("input", { class: "input input--code", maxlength: 4, placeholder: "CODE", autocapitalize: "characters", autocomplete: "off", value: (params.get("room") || "").toUpperCase() });
+  const go = async (code) => {
+    code = String(code || "").toUpperCase().replace(/[^A-Z]/g, "");
+    if (code.length !== 4) return toast("Room codes have 4 letters.");
+    const res = await fetch(`/api/rooms/${code}`).then((r) => r.json()).catch(() => null);
+    if (!res?.exists) return toast("Room not found. Check the code.");
+    startPresent(code);
+  };
+  const create = async () => {
+    const res = await fetch("/api/rooms", { method: "POST" }).then((r) => r.json()).catch(() => null);
+    if (!res?.code) return toast("Couldn't open a room. Try again.");
+    startPresent(res.code);
+  };
+  $app.append(h("section", { class: "screen" },
+    h("div", { class: "row", style: "justify-content:space-between" }, h("span", { class: "eyebrow" }, "presentation mode"), h("button", { class: "link", onclick: () => renderHome() }, "Back")),
+    h("div", { class: "logo" }, h("h1", { class: "logo__mark" }, h("img", { src: LOGO(), alt: "Paradice", width: 751, height: 291 }))),
+    h("div", { class: "card home-join" },
+      h("div", { class: "row" }, tvIcon("tv--lg"), h("p", { style: "margin:0" }, "Put this screen on a TV or beamer. It doesn't play and never sees anyone's dice: it shows the room code, whose turn it is, every bid, and the big reveal when someone calls BLUFF or EXACTLY. Everyone plays on their phone.")),
+      h("button", { class: "btn", onclick: create }, "Open a new room on this screen"),
+      h("div", { class: "divider pixel" }, "or show a room"),
+      h("div", { class: "row" }, codeIn, h("button", { class: "btn btn--ghost", style: "width:auto;flex:none", onclick: () => go(codeIn.value) }, "Show")),
+      h("p", { class: "muted", style: "font-size:13px;margin:0" }, "Tip: press F for fullscreen. The first player who joins becomes the host and starts the game."),
+    ),
+  ));
+}
+
+function startPresent(code) {
+  session = { code, present: true };
+  const u = new URL(location.href); u.searchParams.delete("room"); u.searchParams.set("present", code); history.replaceState(null, "", u);
+  document.body.classList.add("is-present");
+  Fx.setRole("screen");
+  keepAwake();
+  connect();
+}
+
+// Keep the TV from going to sleep while the game runs.
+async function keepAwake() {
+  try { keepAwake.lock = await navigator.wakeLock?.request("screen"); } catch { /* not supported */ }
+}
+document.addEventListener("visibilitychange", () => { if (session?.present && document.visibilityState === "visible") keepAwake(); });
+function toggleFullscreen() {
+  if (document.fullscreenElement) document.exitFullscreen?.();
+  else document.documentElement.requestFullscreen?.().catch(() => {});
+}
+document.addEventListener("keydown", (e) => { if (session?.present && (e.key === "f" || e.key === "F") && !e.target.closest?.("input,textarea")) toggleFullscreen(); });
+
+
+
+// ---- PARADICE screens --------------------------------------------------------------------
+const byId = (id) => state.players.find((p) => p.id === id);
+const nameOf = (id) => byId(id)?.name ?? "someone";
+const sipLabel = (n) => `${n} sip${n === 1 ? "" : "s"}`;
+const LOGO = () => `/img/paradice-logo.svg?v=${BUILD}`;
+const now = () => Date.now() + clockOffset;
+const rnd = () => state.round;
+const FACE_WORD = { 1: "ones", 2: "twos", 3: "threes", 4: "fours", 5: "fives", 6: "sixes" };
+const faceWord = (f, q = 2) => q === 1 ? FACE_WORD[f].slice(0, -1).replace(/sixe$/, "six") : FACE_WORD[f];
+const bidText = (b) => `${b.q} × ${faceWord(b.f, b.q).toUpperCase()}`;
+const chaos = () => state?.setup?.mode === "chaos";
+
+// ---- dice ----------------------------------------------------------------------------------
+// Four looks: pink pips on black, blue pips on black, black pips on pink, pink pips on blue.
+const STYLES = [
+  { name: "Midnight Pink", body: "#141414", hi: "#3a3a3a", pip: "#fc048c", edge: "#000" },
+  { name: "Midnight Blue", body: "#141414", hi: "#3a3a3a", pip: "#00e0ff", edge: "#000" },
+  { name: "Hot Pink", body: "#fc048c", hi: "#ff6cbc", pip: "#121212", edge: "#8a0350" },
+  { name: "Riviera", body: "#00e0ff", hi: "#8ef3ff", pip: "#fc048c", edge: "#007f91" },
+];
+const PIPS = {
+  1: [[50, 50]], 2: [[28, 28], [72, 72]], 3: [[26, 26], [50, 50], [74, 74]], 4: [[28, 28], [72, 28], [28, 72], [72, 72]],
+  5: [[26, 26], [74, 26], [50, 50], [26, 74], [74, 74]], 6: [[28, 24], [72, 24], [28, 50], [72, 50], [28, 76], [72, 76]],
+};
+let dieN = 0;
+// One die as SVG. v = 0 draws a blank (hidden) die. Ones are wild: the ace gets a big pip with a ring.
+function dieSvg(v, style = 0) {
+  const st = STYLES[style % 4];
+  const id = "dg" + (++dieN);
+  const pips = v ? PIPS[v].map(([x, y]) => v === 1
+    ? `<circle cx="${x}" cy="${y}" r="15" fill="${st.pip}"/><circle cx="${x}" cy="${y}" r="21" fill="none" stroke="${st.pip}" stroke-width="3" opacity="0.6"/><circle cx="${x - 4}" cy="${y - 5}" r="4" fill="#fff" opacity="0.35"/>`
+    : `<circle cx="${x}" cy="${y}" r="9" fill="${st.pip}"/><circle cx="${x - 2.4}" cy="${y - 3}" r="2.6" fill="#fff" opacity="0.3"/>`).join("") : "";
+  return `<svg viewBox="0 0 100 100" aria-hidden="true"><defs><linearGradient id="${id}" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${st.hi}"/><stop offset="0.45" stop-color="${st.body}"/><stop offset="1" stop-color="${st.body}"/></linearGradient></defs>`
+    + `<rect x="3" y="6" width="94" height="92" rx="22" fill="${st.edge}"/><rect x="3" y="3" width="94" height="92" rx="22" fill="url(#${id})"/>`
+    + `<rect x="9" y="8" width="82" height="80" rx="17" fill="none" stroke="#fff" stroke-opacity="0.12" stroke-width="2"/>${pips}</svg>`;
+}
+function dieEl(v, style, cls = "") {
+  const el = h("span", { class: `die ${cls}`, "data-v": v || "" });
+  el.innerHTML = dieSvg(v, style);
+  return el;
+}
+const styleOf = (pid) => byId(pid)?.style ?? 0;
+
+// ---- shared bits ---------------------------------------------------------------------------
+function hud(title = null) {
+  const meP = me();
+  return h("div", { class: "hud-wrap" },
+    h("div", { class: "hud" },
+      h("div", { class: "row hud__left" }, h("img", { class: "hud__logo", src: LOGO(), alt: "Paradice" }),
+        title ? h("span", { class: "pixel muted hud__title" }, title) : null,
+        chaos() ? h("span", { class: "chaos-chip" }, "pure chaos") : null),
+      h("div", { class: "row" },
+        isHost() && state.phase !== "lobby" && state.phase !== "final" ? h("button", { class: "btn btn--ghost btn--small", onclick: () => send({ t: "skip" }), title: "Host: skip to the next step" }, "skip >") : null,
+        state.phaseEndsAt ? h("span", { class: "secs", "data-secs": "" }, "") : null,
+        meP && rnd()?.seats.includes(meP.id) ? h("span", { class: "score-chip" }, `${meP.dice} 🎲`) : null,
+      ),
+    ),
+    state.phaseEndsAt ? h("div", { class: "timer" }, h("div", { class: "timer__bar", "data-timer-bar": "" })) : null,
+  );
+}
+
+// The table: every seat clockwise with avatar, dice left (as little cups), whose turn it is.
+function seatsEl({ tv = false, showDice = null } = {}) {
+  const r = rnd();
+  return h("div", { class: `seats ${tv ? "seats--tv" : ""}`, style: `--n:${r.seats.length}` }, r.seats.map((id) => {
+    const p = byId(id);
+    if (!p) return null;
+    const out = r.out.includes(id);
+    const turn = (state.phase === "bid" || state.phase === "roll") && r.turn === id;
+    const last = r.bid?.pid === id && state.phase === "bid";
+    return h("div", { class: `seat ${out ? "is-out" : ""} ${turn ? "is-turn" : ""} ${id === state.me ? "is-me" : ""} ${last ? "is-last" : ""}`, "data-seat": id },
+      h("span", { class: "seat__av" }, h("img", { src: avSrc(p.avatar), alt: "" }), out ? h("span", { class: "seat__x" }, "✕") : null,
+        r.champion === id ? crownIcon("seat__crown") : null),
+      h("span", { class: "seat__name" }, p.name),
+      showDice && showDice[id]
+        ? h("span", { class: "seat__dice" }, showDice[id].map((v) => dieEl(v, p.style, "die--xs")))
+        : h("span", { class: "seat__n" }, out ? "out" : h("span", {}, h("b", {}, p.dice), ` di${p.dice === 1 ? "e" : "ce"}`)));
+  }));
+}
+
+function bidBadge(b, { big = false } = {}) {
+  if (!b) return h("div", { class: `bid bid--none ${big ? "bid--big" : ""}` }, h("span", { class: "bid__q" }, "No bid yet"));
+  const p = byId(b.pid);
+  return h("div", { class: `bid ${big ? "bid--big" : ""}` },
+    h("span", { class: "bid__who" }, h("img", { src: avSrc(p?.avatar ?? "sin-alma"), alt: "" }), `${p?.name ?? "?"} bids${b.auto ? " (time's up)" : ""}`),
+    h("span", { class: "bid__main" }, h("span", { class: "bid__q" }, `${b.q} ×`), dieEl(b.f, p?.style ?? 0, "die--bid"), h("span", { class: "bid__f" }, faceWord(b.f, b.q))));
+}
+
+function historyEl(limit = 6) {
+  const r = rnd();
+  const list = r.bids.slice(0, -1).slice(-limit).reverse();
+  if (!list.length) return null;
+  return h("ul", { class: "bidlog" }, list.map((b) => h("li", {}, h("img", { src: avSrc(byId(b.pid)?.avatar ?? "sin-alma"), alt: "" }), h("span", {}, nameOf(b.pid)), h("b", {}, bidText(b)))));
+}
+
+// ---- home ----------------------------------------------------------------------------------
+function renderHome() {
+  $app.replaceChildren();
+  setBg(null);
+  document.body.classList.add("is-home");
+  document.body.classList.remove("is-chaos");
+  const name = localStorage.getItem("pdice:name") || "";
+  const presetCode = (params.get("room") || "").toUpperCase();
+  const nameIn = h("input", { class: "input", id: "name", maxlength: 16, placeholder: "Your name", autocomplete: "nickname", value: name, enterkeyhint: "next" });
+  const codeIn = h("input", { class: "input input--code", id: "code", maxlength: 4, placeholder: "CODE", autocapitalize: "characters", autocomplete: "off", value: presetCode, inputmode: "text" });
+  const getName = () => {
+    const n = nameIn.value.trim();
+    if (!n) { toast("Pick a name first."); nameIn.focus(); return null; }
+    return n;
+  };
+  $app.append(h("section", { class: "screen" },
+    h("div", { class: "logo" },
+      h("h1", { class: "logo__mark" }, h("img", { src: LOGO(), alt: "Paradice", width: 751, height: 291 })),
+      h("p", { class: "logo__tag" }, "Roll. Bluff. ", h("b", {}, "Survive.")),
+      h("div", { class: "logo__dice", "aria-hidden": "true" }, [6, 1, 4, 1, 5].map((v, i) => dieEl(v, i % 4, "die--home"))),
+    ),
+    h("div", { class: "card home-join" },
+      h("label", { class: "label", for: "name" }, "Your name"),
+      nameIn,
+      presetCode
+        ? h("button", { class: "btn", onclick: () => { const n = getName(); if (n) joinRoom(codeIn.value, n); } }, `Join table ${presetCode}`)
+        : h("button", { class: "btn", onclick: () => { const n = getName(); if (n) createRoom(n); } }, "Open a table"),
+      h("div", { class: "divider pixel" }, presetCode ? "or other code" : "or join one"),
+      h("div", { class: "row" },
+        codeIn,
+        h("button", { class: "btn btn--ghost", style: "width:auto;flex:none", onclick: () => { const n = getName(); if (n) joinRoom(codeIn.value, n); } }, "Join"),
+      ),
+    ),
+    h("details", { class: "card" },
+      h("summary", { class: "row", style: "justify-content:space-between" }, h("span", { class: "eyebrow" }, "How to play"), h("span", { class: "pixel muted" }, "+")),
+      rulesList(),
+    ),
+    h("button", { class: "card present-entry", onclick: () => renderPresentSetup() },
+      tvIcon("tv--lg"),
+      h("span", {}, h("span", { class: "eyebrow" }, "Presentation Mode"), h("span", { class: "present-entry__txt" }, "Put the table on a TV or beamer. Everyone rolls on their phone, the big screen shows the bids and the reveal.")),
+      h("span", { class: "pixel muted" }, ">")),
+    h("p", { class: "foot" }, h("a", { href: "https://sinalma.berlin", target: "_blank", rel: "noopener" }, "a sin alma game · sin in paradise")),
+  ));
+}
+
+function rulesList() {
+  return h("ol", { class: "steps", style: "margin-top:10px" },
+    h("li", {}, h("span", { class: "pixel" }, "01"), h("span", {}, "Everyone starts with five dice and rolls under the cup. You only see your own.")),
+    h("li", {}, h("span", { class: "pixel" }, "02"), h("span", {}, "Bid on the whole table: \"3 × fives\" means at least three fives among ALL dice. Ones are wild and count as any face.")),
+    h("li", {}, h("span", { class: "pixel" }, "03"), h("span", {}, "Next player raises (more dice, or the same number with a higher face), or calls:")),
+    h("li", {}, h("span", { class: "pixel" }, "!!"), h("span", {}, h("b", {}, "BLUFF"), ": all cups up. Bid was wrong, the bidder loses a die. Bid was right, the caller loses one.")),
+    h("li", {}, h("span", { class: "pixel" }, "=="), h("span", {}, h("b", {}, "EXACTLY"), ": spot on and you win a die back. Off by any number and you lose one.")),
+    h("li", {}, h("span", { class: "pixel" }, "04"), h("span", {}, "No dice left, you're out. Last one holding dice wins the round.")),
+  );
+}
+
+// ---- lobby -----------------------------------------------------------------------------
+function setupCard() {
+  const host = isHost();
+  const st = state.setup;
+  const seg = (opts, cur, key) => h("div", { class: "seg", role: "radiogroup" }, opts.map(([v, label]) =>
+    h("button", { class: `seg__b ${String(cur) === String(v) ? "is-on" : ""}`, role: "radio", "aria-checked": String(String(cur) === String(v)), disabled: !host, onclick: () => { Fx.fx("select"); send({ t: "setup", [key]: v }); } }, label)));
+  return h("div", { class: "card" },
+    h("div", { class: "row", style: "justify-content:space-between" }, h("span", { class: "eyebrow" }, "game mode"), host ? null : h("span", { class: "label muted" }, "host picks")),
+    h("div", { class: "modes" },
+      [["normal", "Normal", "Classic rules", "The classic bluff game. Lose your last die and you're out."],
+       ["chaos", "Pure Chaos", "High stakes", "Same rules, but knock someone out and you claim their last die. Soul claimed."]].map(([v, t, sub, txt]) =>
+        h("button", { class: `mode mode--${v} ${st.mode === v ? "is-on" : ""}`, disabled: !host, "aria-pressed": String(st.mode === v), onclick: () => { Fx.fx("select"); send({ t: "setup", mode: v }); } },
+          h("span", { class: "mode__t" }, t), h("span", { class: "pixel mode__sub" }, sub), h("span", { class: "mode__txt" }, txt)))),
+    h("div", { class: "setup-row" }, h("span", { class: "label" }, "Rounds"), seg([[1, "Single"], [3, "Champ 3"], [5, "Champ 5"]], st.rounds, "rounds")),
+    st.rounds > 1 ? h("p", { class: "muted", style: "font-size:13px;margin:0" }, "Championship: the round's champion starts the next one with an extra die, the first to fall with one less.") : null,
+    h("div", { class: "setup-row" }, h("span", { class: "label" }, "Party rules"), seg([[true, "On"], [false, "Off"]], st.party, "party")),
+    st.party ? h("p", { class: "muted", style: "font-size:13px;margin:0" }, "Knocked out = a sip. Worst championship = a shot. Not drinking? Water counts, passing is fine.") : null,
+  );
+}
+
+function stylePicker() {
+  const mine = me();
+  return h("div", { class: "styles" }, STYLES.map((st, i) =>
+    h("button", { class: `style ${mine?.style === i ? "is-on" : ""}`, "aria-pressed": String(mine?.style === i), "aria-label": st.name, onclick: () => { Fx.fx("clack"); send({ t: "style", style: i }); } },
+      h("span", { class: "style__dice" }, dieEl(5, i, "die--sm"), dieEl(1, i, "die--sm")),
+      h("span", { class: "style__name" }, st.name))));
+}
+
+function renderLobby() {
+  const host = isHost();
+  const players = state.players;
+  const enough = players.filter((p) => p.connected).length >= 2;
+  const shareUrl = joinUrl();
+  const share = async () => {
+    const data = { title: "Paradice", text: `Join my Paradice table ${state.code}. Roll. Bluff. Survive.`, url: shareUrl };
+    try {
+      if (navigator.share) await navigator.share(data);
+      else { await navigator.clipboard.writeText(shareUrl); toast("Invite link copied."); }
+    } catch { /* cancelled */ }
+  };
+  const mine = me();
+  const pick = ROSTER.find((a) => a.id === mine?.avatar) || ROSTER[0];
+  return h("section", { class: "screen" },
+    h("div", { class: "row", style: "justify-content:space-between" },
+      h("span", { class: "eyebrow" }, state.gameNo ? "back at the table" : "take a seat"),
+      h("button", { class: "link", onclick: () => leave() }, "Leave"),
+    ),
+    h("div", { class: "code-box" },
+      h("span", { class: "label" }, "Table code"),
+      h("span", { class: "code-box__code" }, state.code),
+      qrBox(shareUrl),
+      h("button", { class: "btn btn--ghost btn--small", onclick: share }, "Invite friends"),
+    ),
+    presentChip(),
+    h("div", { class: "card select" },
+      h("span", { class: "eyebrow" }, "Choose your player"),
+      h("div", { class: "select__hero" },
+        h("img", { class: "select__big", src: avSrc(pick.id), alt: pick.name }),
+        h("div", {}, h("p", { class: "select__name" }, pick.name), h("p", { class: "muted" }, pick.tag), h("p", { class: "pixel select__you" }, `player · ${mine?.name ?? ""}`))),
+      h("div", { class: "select__grid" }, ROSTER.map((a) => {
+        const others = players.filter((p) => p.avatar === a.id && p.id !== state.me);
+        return h("button", { class: `select__opt ${a.id === pick.id ? "is-on" : ""}`, "aria-label": a.name, "aria-pressed": String(a.id === pick.id), onclick: () => { Fx.fx("select"); send({ t: "avatar", id: a.id }); } },
+          h("img", { src: avSrc(a.id), alt: "" }),
+          others.length ? h("span", { class: "select__taken" }, others.map((o) => o.name[0].toUpperCase()).join("")) : null);
+      })),
+      h("span", { class: "label" }, "Your dice"),
+      stylePicker(),
+    ),
+    h("div", { class: "card" },
+      h("div", { class: "row", style: "justify-content:space-between" },
+        h("span", { class: "label" }, `At the table · ${players.length}/${state.maxPlayers || 8}`),
+        h("span", { class: "label" }, enough ? "ready" : "need 2+")),
+      h("ul", { class: "players" }, players.map((p) =>
+        h("li", { class: `player ${p.connected ? "" : "off"}` },
+          avatar(p),
+          h("span", { class: "player__name" }, p.name),
+          dieEl(6, p.style, "die--xs"),
+          p.id === state.hostId ? h("span", { class: "player__tag" }, "host") : p.id === state.me ? h("span", { class: "player__tag" }, "you") : null,
+          host && p.id !== state.me ? h("button", { class: "player__x", "aria-label": `Remove ${p.name}`, onclick: () => send({ t: "kick", pid: p.id }) }, "×") : null,
+        ))),
+      h("p", { class: "muted", style: "font-size:13px;margin:0" }, "Seat order = join order, clockwise."),
+    ),
+    setupCard(),
+    h("div", { class: "card" }, h("span", { class: "label" }, "The rules"), rulesList()),
+    h("div", { class: "sticky-cta" },
+      host
+        ? h("button", { class: "btn", disabled: !enough, onclick: () => send({ t: "start" }) }, enough ? "Roll the dice" : "Waiting for players")
+        : h("p", { class: "pixel center muted", style: "text-align:center" }, "Waiting for the host to start…"),
+    ),
+  );
+}
+
+// ---- my cup --------------------------------------------------------------------------------
+// Your dice sit under a cup. Tap to lift it and peek, tap again to cover. It drops back down on every new roll.
+function cupEl({ shaking = false } = {}) {
+  const r = rnd();
+  const dice = state.myDice || [];
+  const key = `${state.gameNo}:${r.no}:${r.hand}`;
+  const lifted = ui.lift === key && !shaking;
+  const box = h("div", { class: `cup ${lifted ? "is-lifted" : ""} ${shaking ? "is-shaking" : ""}`, "data-dyn": "cup" },
+    h("div", { class: "cup__dice" }, dice.map((v, i) => { const d = dieEl(v, me()?.style ?? 0, "die--mine"); d.style.setProperty("--i", i); return d; })),
+    h("button", { class: "cup__cup", "aria-label": lifted ? "Cover your dice" : "Lift the cup", disabled: shaking,
+      onclick: () => { ui.lift = lifted ? null : key; Fx.fx(lifted ? "tap" : "clack"); box.replaceWith(cupEl()); } },
+      h("span", { class: "cup__body" }), h("img", { class: "cup__mark", src: "/img/sa-stamp-pink.png", alt: "" }), h("span", { class: "cup__rim" }), h("span", { class: "cup__label pixel" }, shaking ? "rolling…" : lifted ? "" : "tap to peek")),
+  );
+  return box;
+}
+
+// ---- roll + bid --------------------------------------------------------------------------
+function renderRoll() {
+  const r = rnd();
+  const inRound = r.seats.includes(state.me) && !r.out.includes(state.me);
+  return h("section", { class: "screen" }, hud(`round ${r.no}${state.totalRounds > 1 ? "/" + state.totalRounds : ""} · hand ${r.hand}`),
+    seatsEl(),
+    h("div", { class: "card center roll-card" },
+      h("p", { class: "roll-card__t" }, "Shake it!"),
+      h("p", { class: "muted" }, `${r.total} dice on the table. ${nameOf(r.turn)} opens.`)),
+    inRound ? cupEl({ shaking: true }) : spectatorNote(),
+  );
+}
+
+function spectatorNote() {
+  const r = rnd();
+  const out = r.out.includes(state.me);
+  return h("div", { class: "card center" }, h("p", { class: "pixel muted" }, out ? "You're out this round. Watch them sweat." : "You joined mid-game. You're in from the next game."));
+}
+
+// Bid picker: number of dice + face. Starts at the smallest legal raise.
+function bidPicker() {
+  const r = rnd();
+  const cur = r.bid;
+  const total = r.total;
+  const minFor = (f) => !cur ? 1 : f > cur.f ? cur.q : cur.q + 1;
+  if (!ui.pick || ui.pick.key !== `${r.no}:${r.hand}:${r.bids.length}`) {
+    // Default face: what I hold most of (ones count), else the current face.
+    const mine = state.myDice || [];
+    const has = (f) => mine.filter((d) => d === f || d === 1).length;
+    const f = cur ? cur.f : [6, 5, 4, 3, 2].sort((a, b) => has(b) - has(a))[0];
+    ui.pick = { key: `${r.no}:${r.hand}:${r.bids.length}`, f, q: Math.max(minFor(f), cur ? 0 : Math.max(1, has(f))) };
+  }
+  const pk = ui.pick;
+  const box = h("div", { class: "picker" });
+  const draw = () => {
+    pk.q = Math.max(minFor(pk.f), Math.min(total, pk.q));
+    const ok = pk.q <= total && pk.q >= minFor(pk.f);
+    box.replaceChildren(
+      h("div", { class: "picker__row" },
+        h("button", { class: "picker__step", "aria-label": "Fewer dice", disabled: pk.q <= minFor(pk.f), onclick: () => { pk.q--; Fx.fx("tap"); draw(); } }, "−"),
+        h("span", { class: "picker__q" }, h("b", {}, pk.q), " ×"),
+        h("button", { class: "picker__step", "aria-label": "More dice", disabled: pk.q >= total, onclick: () => { pk.q++; Fx.fx("tap"); draw(); } }, "+")),
+      h("div", { class: "picker__faces" }, [2, 3, 4, 5, 6].map((f) => {
+        const legal = minFor(f) <= total;
+        return h("button", { class: `picker__face ${pk.f === f ? "is-on" : ""}`, disabled: !legal, "aria-label": FACE_WORD[f], onclick: () => { pk.f = f; pk.q = Math.max(pk.q, minFor(f)); if (cur && f < cur.f && pk.q <= cur.q) pk.q = cur.q + 1; Fx.fx("select"); draw(); } },
+          dieEl(f, me()?.style ?? 0, "die--sm"));
+      })),
+      h("button", { class: "btn btn--bid", disabled: !ok, onclick: () => { Fx.fx("bid"); send({ t: "bid", q: pk.q, f: pk.f }); } }, `Bid ${pk.q} × ${faceWord(pk.f, pk.q)}`),
+      cur ? h("div", { class: "calls" },
+        h("button", { class: "btn btn--call btn--bluff", onclick: () => { Fx.fx("call"); send({ t: "bluff" }); } }, "Bluff!"),
+        h("button", { class: "btn btn--call btn--exact", onclick: () => { Fx.fx("call"); send({ t: "exactly" }); } }, "Exactly!")) : null,
+    );
+  };
+  draw();
+  return box;
+}
+
+function renderBid() {
+  const r = rnd();
+  const myTurn = r.turn === state.me;
+  const inRound = r.seats.includes(state.me) && !r.out.includes(state.me);
+  return h("section", { class: `screen ${myTurn ? "is-myturn" : ""}` }, hud(`round ${r.no}${state.totalRounds > 1 ? "/" + state.totalRounds : ""} · hand ${r.hand}`),
+    seatsEl(),
+    h("div", { class: "card bid-card" },
+      bidBadge(r.bid, { big: true }),
+      h("p", { class: "muted bid-card__hint" }, `${r.total} dice on the table · ones are wild`),
+      historyEl()),
+    myTurn
+      ? h("div", { class: "card card--pink turn-card" },
+          h("div", { class: "row", style: "justify-content:space-between" }, h("span", { class: "eyebrow" }, "your move"),
+            h("span", { class: "turn-card__mine" }, (state.myDice || []).map((v) => dieEl(v, me()?.style ?? 0, "die--xs")))),
+          bidPicker())
+      : h("div", { class: "card center wait-card" }, h("p", { class: "pixel" }, `${nameOf(r.turn)} is thinking…`)),
+    inRound ? cupEl() : spectatorNote(),
+  );
+}
+
+// ---- reveal ----------------------------------------------------------------------------------
+// All cups up. Matching dice (the face or a one) light up one by one, the count ticks, then the verdict.
+const HIT_MS = 170;
+function revealBlock({ tv = false } = {}) {
+  const r = rnd();
+  const sh = r.show;
+  if (!sh) return h("div");
+  const f = sh.bid.f;
+  let k = 0;
+  const rows = r.seats.filter((id) => sh.dice[id]).map((id) => {
+    const p = byId(id);
+    return h("div", { class: `rv-row ${id === sh.caller ? "is-caller" : ""} ${id === sh.bidder ? "is-bidder" : ""}`, "data-seat": id },
+      h("span", { class: "rv-row__who" }, h("img", { class: "rv-row__av", src: avSrc(p?.avatar ?? "sin-alma"), alt: "" }), h("span", {}, p?.name ?? "?")),
+      h("span", { class: "rv-row__dice" }, sh.dice[id].map((v) => {
+        const hit = v === f || v === 1;
+        const d = dieEl(v, p?.style ?? 0, `die--rv ${hit ? "is-hit" : "is-miss"}`);
+        if (hit) d.style.setProperty("--d", `${600 + (k++) * HIT_MS}ms`);
+        return d;
+      })));
+  });
+  const verdictAt = 800 + sh.count * HIT_MS;
+  const verdict = verdictText(sh);
+  return h("div", { class: `reveal ${tv ? "reveal--tv" : ""}`, style: `--verdict:${verdictAt}ms` },
+    h("div", { class: `call-banner call-banner--${sh.kind}` },
+      h("span", { class: "call-banner__t" }, sh.kind === "bluff" ? "BLUFF!" : "EXACTLY!"),
+      h("span", { class: "call-banner__sub" }, `${nameOf(sh.caller)}${sh.auto ? " (time's up)" : ""} on ${nameOf(sh.bidder)}'s `, h("b", {}, bidText(sh.bid)))),
+    h("div", { class: "rv-rows" }, rows),
+    h("div", { class: "rv-count" }, h("span", { class: "rv-count__n", "data-count": sh.count }, "0"), h("span", {}, ` ${faceWord(f, sh.count)} on the table`), h("span", { class: "muted" }, " (ones included)")),
+    h("div", { class: `verdict ${sh.correct ? "is-yes" : "is-no"}` },
+      h("p", { class: "verdict__t" }, verdict.title),
+      h("p", { class: "verdict__sub" }, verdict.sub),
+      sh.out ? h("p", { class: "verdict__out" }, `${nameOf(sh.out)} is out!${state.setup.party && rnd().sips?.[sh.out] ? " Take a sip." : ""}`) : null),
+  );
+}
+function verdictText(sh) {
+  if (sh.kind === "bluff") {
+    return sh.correct
+      ? { title: "The bid holds.", sub: `${nameOf(sh.loser)} called it wrong and loses a die.` }
+      : { title: "Caught lying!", sub: `${nameOf(sh.loser)} loses a die.` };
+  }
+  return sh.correct
+    ? { title: "Spot on!", sub: `${nameOf(sh.caller)} wins a die.` }
+    : { title: "Not exactly.", sub: `${nameOf(sh.caller)} loses a die.` };
+}
+// Count up as the dice light.
+function runCount(root) {
+  const el = root.querySelector("[data-count]");
+  if (!el) return;
+  const n = Number(el.dataset.count);
+  for (let i = 1; i <= n; i++) setTimeout(() => { el.textContent = i; el.classList.remove("tick"); void el.offsetWidth; el.classList.add("tick"); if (state?.screen || i === n) Fx.sfx("tap"); }, 600 + (i - 1) * HIT_MS + 120);
+}
+
+function renderReveal() {
+  const r = rnd();
+  return h("section", { class: "screen" }, hud(`round ${r.no} · hand ${r.hand}`),
+    seatsEl(),
+    revealBlock());
+}
+
+// SOUL CLAIMED: Pure Chaos. The fallen player's last die flies across the table into the claimer's cup.
+function soulClaimed(root, sh) {
+  const from = root.querySelector(`[data-seat="${sh.out}"] img`) || root.querySelector(`[data-seat="${sh.out}"]`);
+  const to = root.querySelector(`.seats [data-seat="${sh.claimedBy}"] img`) || root.querySelector(`[data-seat="${sh.claimedBy}"] img`);
+  const ov = h("div", { class: "soul", "aria-live": "assertive" },
+    h("div", { class: "soul__flash" }),
+    h("p", { class: "soul__t" }, "SOUL", h("br"), "CLAIMED"),
+    h("p", { class: "soul__sub" }, h("b", {}, nameOf(sh.claimedBy)), " takes ", h("b", {}, nameOf(sh.out)), "'s last die"));
+  document.body.append(ov);
+  document.body.classList.add("is-shake");
+  setTimeout(() => document.body.classList.remove("is-shake"), 700);
+  Fx.sfx("soul"); if (!state.screen) Fx.haptic("soul");
+  from?.closest("[data-seat]")?.classList.add("is-claimed");
+  if (from && to) {
+    const a = from.getBoundingClientRect(), b = to.getBoundingClientRect();
+    const die = dieEl(1, styleOf(sh.out), "die--soul");
+    const size = Math.max(36, Math.min(90, innerWidth * 0.08));
+    Object.assign(die.style, { left: `${a.left + a.width / 2 - size / 2}px`, top: `${a.top + a.height / 2 - size / 2}px`, width: `${size}px`, height: `${size}px` });
+    document.body.append(die);
+    const dx = b.left + b.width / 2 - (a.left + a.width / 2), dy = b.top + b.height / 2 - (a.top + a.height / 2);
+    die.animate([
+      { transform: "translate(0,0) scale(0.4) rotate(0)", opacity: 0, filter: "drop-shadow(0 0 0 #fc048c)" },
+      { transform: "translate(0,-40px) scale(1.6) rotate(-200deg)", opacity: 1, filter: "drop-shadow(0 0 24px #fc048c)", offset: 0.3 },
+      { transform: `translate(${dx * 0.5}px,${dy * 0.5 - 120}px) scale(1.9) rotate(-420deg)`, opacity: 1, filter: "drop-shadow(0 0 30px #00e0ff)", offset: 0.65 },
+      { transform: `translate(${dx}px,${dy}px) scale(0.6) rotate(-720deg)`, opacity: 0.2, filter: "drop-shadow(0 0 40px #fc048c)" },
+    ], { duration: 2200, delay: 500, easing: "cubic-bezier(.5,0,.3,1)", fill: "forwards" });
+    setTimeout(() => { to.closest("[data-seat]")?.classList.add("is-soul"); Fx.sfx("gain"); }, 2650);
+    setTimeout(() => die.remove(), 2900);
+  }
+  setTimeout(() => ov.classList.add("is-out"), 3300);
+  setTimeout(() => ov.remove(), 3900);
+}
+
+// ---- round end + final ---------------------------------------------------------------------
+function standingsEl({ tv = false } = {}) {
+  const champ = state.totalRounds > 1;
+  return h("ol", { class: `standings ${tv ? "standings--tv" : ""}` }, state.standings.map((id, i) => {
+    const p = byId(id);
+    if (!p) return null;
+    return h("li", { class: `stand ${id === state.me ? "is-me" : ""}` },
+      h("span", { class: "pixel stand__pos" }, i + 1),
+      h("img", { class: "stand__av", src: avSrc(p.avatar), alt: "" }),
+      h("span", { class: "stand__name" }, p.name, i === 0 && p.wins ? crownIcon("stand__crown") : null),
+      h("span", { class: "stand__v" }, champ ? `${p.wins} win${p.wins === 1 ? "" : "s"} · ${p.pts} pts` : `${p.pts} pts`),
+      p.souls ? h("span", { class: "tag tag--soul" }, `${p.souls} soul${p.souls === 1 ? "" : "s"}`) : null);
+  }));
+}
+function roundSummary({ tv = false } = {}) {
+  const r = rnd();
+  const w = byId(r.winner);
+  const order = [r.winner, ...[...r.out].reverse().filter((id) => id !== r.winner)];
+  const next = state.roundNo < state.totalRounds;
+  return h("div", { class: `round-sum ${tv ? "round-sum--tv" : ""}` },
+    h("div", { class: "winner" },
+      w ? h("img", { class: "winner__av", src: avSrc(w.avatar), alt: "" }) : null,
+      h("p", { class: "eyebrow" }, state.totalRounds > 1 ? `round ${r.no} champion` : "winner"),
+      h("p", { class: "winner__name" }, w?.name ?? "?"),
+      w ? h("div", { class: "winner__dice" }, (r.show?.dice?.[w.id] ?? [6]).map((v) => dieEl(v, w.style, "die--sm"))) : null),
+    h("ol", { class: "falls" }, order.map((id, i) => byId(id) ? h("li", {},
+      h("span", { class: "pixel" }, i + 1), h("img", { src: avSrc(byId(id).avatar), alt: "" }), h("span", {}, nameOf(id)),
+      h("span", { class: "muted" }, i === 0 ? "last one standing" : i === order.length - 1 ? "first to fall" : `out ${order.length - i}${["th", "st", "nd", "rd"][order.length - i] ?? "th"}`),
+      h("b", {}, `+${r.pts?.[id] ?? 0}`)) : null)),
+    next && state.totalRounds > 1 ? h("p", { class: "muted next-note" }, `Next round: ${nameOf(r.winner)} starts with an extra die${r.out[0] && r.out[0] !== r.winner ? `, ${nameOf(r.out[0])} with one less` : ""}.`) : null,
+  );
+}
+function renderRoundEnd() {
+  return h("section", { class: "screen" }, hud(`round ${rnd().no} done`),
+    h("div", { class: "card card--pink" }, roundSummary()),
+    state.totalRounds > 1 ? h("div", { class: "card" }, h("span", { class: "eyebrow" }, "championship"), standingsEl()) : null);
+}
+
+function awards() {
+  const ps = state.players.filter((p) => p.bluffs || p.exacts || p.pts || p.wins);
+  const top = (fn, min = 1) => { const best = [...ps].sort((a, b) => fn(b) - fn(a))[0]; return best && fn(best) >= min ? best : null; };
+  return [
+    ["Lie Detector", top((p) => p.goodBluffs), (p) => `${p.goodBluffs} lie${p.goodBluffs === 1 ? "" : "s"} caught`],
+    ["Sharpshooter", top((p) => p.goodExacts), (p) => `${p.goodExacts} exact hit${p.goodExacts === 1 ? "" : "s"}`],
+    ["Soul Collector", top((p) => p.souls), (p) => `${p.souls} soul${p.souls === 1 ? "" : "s"} claimed`],
+    ["Worst Poker Face", top((p) => p.lies), (p) => `caught lying ${p.lies}×`],
+  ].filter(([, p]) => p);
+}
+function champBlock({ tv = false } = {}) {
+  const w = byId(state.standings[0]);
+  return h("div", { class: `winner ${tv ? "winner--tv" : ""}` },
+    w ? h("img", { class: "winner__av", src: avSrc(w.avatar), alt: "" }) : null,
+    h("p", { class: "eyebrow" }, state.totalRounds > 1 ? "paradice champion" : "winner"),
+    h("p", { class: "winner__name" }, w?.name ?? "?"),
+    w ? h("p", { class: "muted" }, state.totalRounds > 1 ? `${w.wins} round${w.wins === 1 ? "" : "s"} won · ${w.pts} pts` : "last one holding dice") : null);
+}
+function renderFinal() {
+  const host = isHost();
+  if (ui.confettiGame !== state.gameNo) { ui.confettiGame = state.gameNo; confetti(); }
+  return h("section", { class: "screen" },
+    h("div", { class: "logo logo--small" }, h("img", { class: "logo__small", src: LOGO(), alt: "Paradice" })),
+    h("div", { class: "card card--pink" }, champBlock()),
+    state.shot?.length ? h("div", { class: "card shot-card" }, h("span", { class: "eyebrow" }, "party rules"), h("p", {}, h("b", {}, state.shot.map(nameOf).join(" & ")), state.shot.length > 1 ? " take a shot. Worst championship." : " takes a shot. Worst championship."), h("p", { class: "muted", style: "font-size:13px" }, "Not drinking? Water or a pass is fine.")) : null,
+    h("div", { class: "card" }, h("span", { class: "eyebrow" }, "standings"), standingsEl()),
+    awards().length ? h("div", { class: "awards" }, awards().map(([t, p, line]) => h("div", { class: "award" }, h("img", { src: avSrc(p.avatar), alt: "" }), h("span", { class: "eyebrow" }, t), h("b", {}, p.name), h("span", { class: "muted" }, line(p))))) : null,
+    h("div", { class: "sticky-cta" },
+      host ? h("div", { class: "row" },
+        h("button", { class: "btn", onclick: () => send({ t: "start" }) }, "Play again"),
+        h("button", { class: "btn btn--ghost", style: "width:auto", onclick: () => send({ t: "again" }) }, "Lobby"))
+        : h("p", { class: "pixel muted", style: "text-align:center" }, "Waiting for the host…"),
+      h("button", { class: "link", onclick: () => leave() }, "Leave the table")),
+  );
+}
+
+// ---- Presentation Mode screens -------------------------------------------------------------------
+// The TV never gets anyone's dice until a reveal.
+function pBar() {
+  const inGame = state.phase !== "lobby" && state.phase !== "final";
+  const r = rnd();
+  return h("header", { class: "pres__bar" },
+    h("img", { class: "pres__logo", src: LOGO(), alt: "Paradice" }),
+    inGame && r ? h("span", { class: "pres__round" }, `round ${r.no}${state.totalRounds > 1 ? "/" + state.totalRounds : ""} · hand ${r.hand}`) : h("span"),
+    chaos() ? h("span", { class: "chaos-chip chaos-chip--tv" }, "pure chaos") : null,
+    h("span", { class: "grow" }),
+    state.phaseEndsAt && inGame ? h("span", { class: "pres__secs secs", "data-secs": "" }, "") : null,
+    state.phase !== "lobby" ? h("span", { class: "pres__code" }, h("span", { class: "muted" }, shortUrl(SHARE_BASE) + " · "), h("b", {}, state.code)) : null,
+    h("button", { class: "pres__fs", onclick: toggleFullscreen, title: "Fullscreen (F)", "aria-label": "Fullscreen" }, "⛶"),
+  );
+}
+function pFrame(phase, ...stage) {
+  return h("section", { class: `pres pres--${phase}` },
+    pBar(),
+    h("main", { class: "pres__stage" }, ...stage),
+    state.phaseEndsAt && phase !== "lobby" ? h("div", { class: "timer pres__timer" }, h("div", { class: "timer__bar", "data-timer-bar": "" })) : null,
+  );
+}
+function pLobby() {
+  const players = state.players.filter((p) => p.connected);
+  const host = byId(state.hostId);
+  const qr = h("div", { class: "pres__qr" }); qr.innerHTML = qrSvg(joinUrl());
+  const st = state.setup;
+  return pFrame("lobby",
+    h("div", { class: "pres__join" },
+      h("span", { class: "eyebrow" }, "scan to join"),
+      qr,
+      h("span", { class: "pres__or muted" }, "or go to ", h("b", {}, shortUrl(SHARE_BASE)), " and enter"),
+      h("span", { class: "pres__bigcode" }, state.code),
+    ),
+    h("div", { class: "pres__side" },
+      h("div", { class: "row", style: "justify-content:space-between" },
+        h("span", { class: "pres__h" }, state.gameNo ? "back at the table" : "the table"),
+        h("span", { class: "pres__count" }, `${players.length}/${state.maxPlayers || 8}`)),
+      players.length
+        ? h("div", { class: "ptable" }, players.map((p) => h("div", { class: "ptable__seat" }, h("img", { src: avSrc(p.avatar), alt: "" }), h("span", {}, p.id === state.hostId ? "★ " : "", p.name), h("span", { class: "ptable__dice" }, [1, 2, 3, 4, 5].map((v) => dieEl(((v * 7 + p.name.length) % 6) + 1, p.style, "die--xs"))))))
+        : h("p", { class: "pres__empty muted" }, "Nobody at the table yet. Grab your phone and scan the code."),
+      h("div", { class: "pres__info" },
+        h("p", {}, players.length < 2 ? "Need 1 more to start (2 to 8 players)." : host ? `${host.name} starts the game from their phone.` : "Ready when you are."),
+        h("p", { class: "muted" }, `${st.mode === "chaos" ? "Pure Chaos" : "Normal mode"} · ${st.rounds === 1 ? "single round" : `championship, ${st.rounds} rounds`}${st.party ? " · party rules on" : ""}`),
+      ),
+    ),
+  );
+}
+function pGame() {
+  const r = rnd();
+  const rolling = state.phase === "roll";
+  return pFrame("game",
+    h("div", { class: "pgame" },
+      seatsEl({ tv: true }),
+      h("div", { class: "pgame__center" },
+        rolling
+          ? h("div", { class: "pcups" }, h("p", { class: "pres__headline" }, "Shake your cups!"), h("div", { class: "pcups__row" }, r.active.map((id) => h("span", { class: "pcup is-shaking" }, h("span", { class: "cup__rim" }))))) 
+          : bidBadge(r.bid, { big: true }),
+        h("p", { class: "pgame__meta" }, `${r.total} dice on the table · ones are wild`),
+        rolling ? null : h("p", { class: "pgame__turn" }, h("b", {}, nameOf(r.turn)), r.bid ? ": raise, BLUFF or EXACTLY?" : " opens the bidding")),
+      h("div", { class: "pgame__log" }, h("span", { class: "pres__h" }, "bids"), historyEl(10) ?? h("p", { class: "muted" }, "…"))));
+}
+function pReveal() {
+  return pFrame("reveal", h("div", { class: "preveal" }, seatsEl({ tv: true }), revealBlock({ tv: true })));
+}
+function pRoundEnd() {
+  return pFrame("roundEnd",
+    h("div", { class: "pres__cols" },
+      h("div", { class: "pres__main" }, roundSummary({ tv: true })),
+      state.totalRounds > 1 ? h("div", { class: "pres__aside" }, h("span", { class: "pres__h" }, "championship"), standingsEl({ tv: true })) : null));
+}
+function pFinal() {
+  if (ui.confettiGame !== state.gameNo) { ui.confettiGame = state.gameNo; setTimeout(confetti, 200); }
+  return pFrame("final",
+    h("div", { class: "pres__cols" },
+      h("div", { class: "pres__main" }, champBlock({ tv: true }),
+        state.shot?.length ? h("p", { class: "pres__shot" }, `${state.shot.map(nameOf).join(" & ")}: shot time.`) : null,
+        h("div", { class: "awards awards--tv" }, awards().map(([t, p, line]) => h("div", { class: "award" }, h("img", { src: avSrc(p.avatar), alt: "" }), h("span", { class: "eyebrow" }, t), h("b", {}, p.name), h("span", { class: "muted" }, line(p)))))),
+      h("div", { class: "pres__aside" }, standingsEl({ tv: true }), h("p", { class: "muted" }, "The host can start a rematch from their phone."))));
+}
+function presentKey(s) {
+  const r = s.round;
+  const ppl = JSON.stringify(s.players.map((x) => [x.id, x.connected, x.name, x.avatar, x.style, x.dice]));
+  return `P:${s.phase}:${s.gameNo}:${s.roundNo}:${r?.hand ?? 0}:${r?.bids.length ?? 0}:${r?.turn ?? ""}:${ppl}:${JSON.stringify(s.setup)}:${s.hostId}`;
+}
+function renderPresent(prev) {
+  const key = presentKey(state);
+  if (key === screenKey) return;
+  const samePhase = screenKey.split(":").slice(0, 5).join(":") === key.split(":").slice(0, 5).join(":");
+  screenKey = key;
+  document.body.classList.remove("is-home");
+  document.body.classList.add("is-present");
+  document.body.classList.toggle("is-present-lobby", state.phase === "lobby");
+  tick.total = state.phaseEndsAt ? Math.max(1, state.phaseEndsAt - now()) : 1;
+  const view = { lobby: pLobby, roll: pGame, bid: pGame, reveal: pReveal, roundEnd: pRoundEnd, final: pFinal }[state.phase];
+  const el = view();
+  if (samePhase) el.classList.add("no-anim");
+  $app.replaceChildren(el);
+  afterRender(prev);
+}
+
+// ---- sound + haptics ---------------------------------------------------------------------
+// The big screen carries Sin Alma Radio and the public moments. Phones buzz for their own moments.
+const fxMem = { tick: "", hurry: "", soul: "" };
+function fxOnState(prev, s) {
+  Fx.radio(true);
+  const ph = s.phase, was = prev?.phase;
+  const r = s.round, pr = prev?.round;
+  const handKey = r ? `${s.gameNo}:${r.no}:${r.hand}` : "";
+  const newHand = r && (!pr || pr.hand !== r.hand || pr.no !== r.no);
+  if (s.screen) {
+    const on = (l) => (l || []).filter((p) => p.connected).length;
+    if (prev && ph === "lobby" && was === "lobby") {
+      if (on(s.players) > on(prev.players)) Fx.sfx("join");
+      else if (on(s.players) < on(prev.players)) Fx.sfx("leave");
+    }
+    if (ph === "roll" && (was !== "roll" || newHand)) Fx.sfx("rattle");
+    if (ph === "bid" && was === "roll") Fx.sfx("clack");
+    if (ph === "bid" && r.bids.length > (pr?.bids.length ?? 0) && !newHand) Fx.sfx("bid");
+    if (ph === "reveal" && was !== "reveal") { Fx.sfx("call"); revealSfx(s); }
+    if (ph === "roundEnd" && was !== "roundEnd") { Fx.sfx("impact"); setTimeout(() => Fx.sfx("crown"), 600); }
+    if (ph === "final" && was !== "final") { Fx.drop(); Fx.sfx("win", 0.9); }
+    return;
+  }
+  const meP = s.players.find((p) => p.id === s.me);
+  if (!meP || !r) return;
+  if (ph === "roll" && (was !== "roll" || newHand) && r.active.includes(s.me)) Fx.fx("rattle");
+  if (ph === "bid" && was === "roll" && r.active.includes(s.me)) Fx.fx("clack");
+  if (ph === "bid" && r.turn === s.me && (pr?.turn !== s.me || was !== "bid")) { Fx.haptic("hurry"); Fx.sfx("select"); }
+  if (ph === "reveal" && was !== "reveal") { Fx.haptic("call"); revealSfx(s); }
+  if (ph === "roundEnd" && was !== "roundEnd") setTimeout(() => Fx.fx(r.winner === s.me ? "win" : "reveal"), 400);
+  if (ph === "final" && was !== "final") setTimeout(() => Fx.fx(s.shot?.includes(s.me) ? "shot" : "reveal"), 400);
+  void handKey;
+}
+// Verdict sound once the count has run.
+function revealSfx(s) {
+  const sh = s.round?.show;
+  if (!sh) return;
+  const at = 800 + sh.count * HIT_MS;
+  setTimeout(() => {
+    if (s.screen) { Fx.sfx(sh.gainer ? "gain" : "lose"); return; }
+    if (sh.gainer === s.me) Fx.fx("gain");
+    else if (sh.loser === s.me) Fx.fx(sh.out === s.me ? "shot" : "lose");
+    else Fx.sfx("reveal");
+  }, at);
+}
+// Countdown: the big screen ticks through the last 5 seconds of a turn; my phone buzzes at 10 on my turn.
+function fxTick(n) {
+  if (!state || !state.phaseEndsAt || state.phase !== "bid") return;
+  const r = rnd();
+  const key = `${state.gameNo}:${state.roundNo}:${r.hand}:${r.bids.length}`;
+  if (state.screen) {
+    if (n >= 1 && n <= 5 && fxMem.tick !== key + n) { fxMem.tick = key + n; Fx.sfx(n === 1 ? "tickLast" : "tick"); }
+    return;
+  }
+  if (r.turn === state.me && n === 10 && fxMem.hurry !== key) { fxMem.hurry = key; Fx.haptic("hurry"); }
+}
+function frame() { /* everything animates in CSS */ }
+
+// After a screen is drawn: run the reveal count and, in Pure Chaos, the soul claim (once per showdown).
+function afterRender() {
+  if (state.phase !== "reveal") return;
+  const r = rnd();
+  const sh = r?.show;
+  if (!sh) return;
+  const key = `${state.gameNo}:${r.no}:${r.hand}`;
+  if (fxMem.count !== key) { fxMem.count = key; runCount($app); }
+  else { $app.querySelector(".reveal")?.classList.add("is-done"); const c = $app.querySelector("[data-count]"); if (c) c.textContent = c.dataset.count; }
+  if (sh.claimedBy && fxMem.soul !== key) {
+    fxMem.soul = key;
+    setTimeout(() => { if (state?.phase === "reveal") soulClaimed($app, sh); }, 900 + sh.count * HIT_MS + 900);
+  }
+}
+
+// ---- render dispatch -----------------------------------------------------------------
+function keyFor(s) {
+  const r = s.round;
+  const base = `${s.phase}:${s.gameNo}:${s.roundNo}:${r?.hand ?? 0}`;
+  if (s.phase === "lobby") return base + ":" + JSON.stringify(s.players.map((x) => [x.id, x.connected, x.name, x.avatar, x.style])) + JSON.stringify(s.setup) + s.hostId + ":" + (s.screens || 0) + ":" + s.me;
+  if (s.phase === "bid") return base + `:${r.bids.length}:${r.turn}:${s.hostId}:` + JSON.stringify(s.players.map((x) => [x.id, x.connected, x.dice]));
+  return base + ":" + s.hostId + ":" + JSON.stringify(s.players.map((x) => [x.id, x.connected, x.dice, x.pts]));
+}
+// Background: Positano at home, the beach table in the lobby, the table out of focus while playing.
+function setBg(phase) {
+  document.body.dataset.bg = !phase ? "home" : phase === "lobby" || phase === "final" ? "table" : "game";
+  document.body.classList.toggle("is-chaos", !!phase && phase !== "lobby" && chaos());
+}
+function render(prev) {
+  if (!state) return;
+  setBg(state.phase);
+  if (state.screen) return renderPresent(prev);
+  const key = keyFor(state);
+  if (key === screenKey) return;
+  const prevPhase = screenKey.split(":").slice(0, 3).join(":");
+  const newPhase = key.split(":").slice(0, 3).join(":");
+  screenKey = key;
+  document.body.classList.remove("is-home");
+  tick.total = state.phaseEndsAt ? Math.max(1, state.phaseEndsAt - now()) : 1;
+  const view = { lobby: renderLobby, roll: renderRoll, bid: renderBid, reveal: renderReveal, roundEnd: renderRoundEnd, final: renderFinal }[state.phase];
+  const el = view();
+  if (prevPhase === newPhase) el.classList.add("no-anim");
+  $app.replaceChildren(el);
+  if (prevPhase !== newPhase) window.scrollTo({ top: 0 });
+  afterRender(prev);
+}
+
+// ---- boot -----------------------------------------------------------------------------
+const bootCode = (params.get("room") || "").toUpperCase();
+const presentCode = (params.get("present") || "").toUpperCase().replace(/[^A-Z]/g, "");
+const saved = bootCode && loadSession(bootCode);
+Fx.mount();
+Fx.autoTap();
+if (presentCode.length === 4) startPresent(presentCode);
+else if (params.has("present")) renderPresentSetup();
+else if (saved?.pid) { session = saved; connect(); } else renderHome();
+setInterval(() => { if (ws?.readyState === 1) ws.send(JSON.stringify({ t: "ping" })); }, 25000);
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible" && session && wantSocket && (!ws || ws.readyState >= 2)) { retry = 0; connect(); }
+});

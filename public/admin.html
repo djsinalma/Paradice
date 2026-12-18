@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Paradice · Admin</title>
+<meta name="robots" content="noindex">
+<style>
+  body { margin: 0; background: #121212; color: #f4f4f4; font: 15px/1.45 "Helvetica Neue", Helvetica, Arial, sans-serif; }
+  main { max-width: 640px; margin: 0 auto; padding: 24px 16px 60px; display: grid; gap: 16px; }
+  h1 { color: #fc048c; margin: 0; font-size: 26px; }
+  fieldset { border: 1px solid #333; border-radius: 12px; padding: 12px 14px; display: grid; gap: 8px; }
+  legend { color: #fc048c; font-weight: 700; padding: 0 6px; }
+  label { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+  label small { color: #898989; display: block; }
+  input { width: 90px; background: #0d0d0d; color: #fff; border: 2px solid #333; border-radius: 8px; padding: 8px; font: inherit; }
+  input:focus { border-color: #fc048c; outline: none; }
+  input[type=password] { width: 100%; }
+  button { background: #fc048c; color: #fff; border: 0; border-radius: 10px; padding: 12px 16px; font-weight: 700; cursor: pointer; }
+  .muted { color: #898989; }
+  #msg { min-height: 1.4em; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Paradice · Admin</h1>
+  <p class="muted">Timers and party rules for new games. Running games keep their settings until they restart.</p>
+  <div id="login"><label>Admin password <input type="password" id="pw" autocomplete="current-password"></label><p><button id="go">Log in</button></p></div>
+  <form id="form" hidden></form>
+  <p id="msg" class="muted"></p>
+</main>
+<script>
+const LABELS = {
+  timers: ["Timers (seconds)", { rollSeconds: "Rolling the cups", turnSeconds: "Per turn (then the clock plays it safe)", revealSeconds: "Reveal", chaosSeconds: "Extra reveal time for SOUL CLAIMED", roundEndSeconds: "Round results" }],
+  dice: ["Dice", { start: "Dice per player at the start", max: "Most dice anyone can hold (EXACTLY can't go past it)" }],
+  sips: ["Party rules", { out: "Sips when knocked out", worst: "Shots for the worst championship" }],
+  game: ["Game", { minPlayers: "Min players", maxPlayers: "Max players (up to 8)", rounds: "Default rounds" }],
+};
+let token = sessionStorage.getItem("pd-admin") || "";
+const $ = (id) => document.getElementById(id);
+const api = (path, opts = {}) => fetch(path, { ...opts, headers: { authorization: "Bearer " + token, "content-type": "application/json" } }).then(async (r) => { const j = await r.json(); if (!r.ok) throw new Error(j.error || r.status); return j; });
+async function load() {
+  try {
+    const { settings } = await api("/api/admin/settings");
+    sessionStorage.setItem("pd-admin", token);
+    $("login").hidden = true; $("form").hidden = false;
+    const f = $("form"); f.innerHTML = "";
+    for (const [g, [title, fields]] of Object.entries(LABELS)) {
+      const fs = document.createElement("fieldset");
+      fs.innerHTML = `<legend>${title}</legend>`;
+      for (const [k, label] of Object.entries(fields)) {
+        const l = document.createElement("label");
+        l.innerHTML = `<span>${label}</span><input type="number" min="0" step="1" name="${g}.${k}" value="${settings[g][k]}">`;
+        fs.append(l);
+      }
+      f.append(fs);
+    }
+    const b = document.createElement("button"); b.textContent = "Save"; f.append(b);
+    $("msg").textContent = "";
+  } catch (e) { $("msg").textContent = e.message; }
+}
+$("go").onclick = () => { token = $("pw").value; load(); };
+$("form").onsubmit = async (e) => {
+  e.preventDefault();
+  const body = {};
+  for (const i of $("form").querySelectorAll("input")) { const [g, k] = i.name.split("."); (body[g] ??= {})[k] = Number(i.value); }
+  try { await api("/api/admin/settings", { method: "PUT", body: JSON.stringify(body) }); $("msg").textContent = "Saved."; load(); } catch (err) { $("msg").textContent = err.message; }
+};
+if (token) load();
+</script>
+</body>
+</html>

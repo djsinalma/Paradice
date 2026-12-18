@@ -1,0 +1,20 @@
+{
+  "name": "paradice",
+  "version": "1.0.0",
+  "description": "PARADICE: the ultimate bluff game by Sin Alma",
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "check": "tsc -p .",
+    "simulate": "node scripts/simulate.mjs",
+    "art": "node scripts/logo.mjs"
+  },
+  "license": "UNLICENSED",
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261202.1",
+    "typescript": "^7.0.2",
+    "wrangler": "^4.171.0"
+  },
+  "private": true
+}

@@ -1,0 +1,660 @@
+// Game room: one Durable Object per room code.
+// It is the single source of truth for a game: players, the championship, the current round and every die.
+//
+// Flow: lobby -> roll (everyone rolls under the cup) -> bid (turn by turn: raise, BLUFF or EXACTLY)
+// -> reveal (all dice up, someone loses or wins a die) -> roll ... until one player has dice left
+// -> roundEnd (championship standings) -> roll (next round) ... -> final.
+//
+// Secrets: every player only ever receives their own dice. Everyone's dice go out to everyone only in a reveal.
+// Ones are wild: they count for whatever face is bid. Bids are on 2 to 6.
+import { DurableObject } from "cloudflare:workers";
+import type { Settings } from "./settings";
+import type { Env } from "./worker";
+import { AVATARS, AVATAR_IDS } from "./avatars";
+import { BUILD } from "./build";
+
+type Phase = "lobby" | "roll" | "bid" | "reveal" | "roundEnd" | "final";
+type Mode = "normal" | "chaos";
+
+interface Player {
+  id: string;
+  name: string;
+  token: string;
+  connected: boolean;
+  joinedAt: number;
+  avatar: string;
+  style: number; // dice look 0..3
+  wins: number; // rounds won
+  pts: number; // championship points: one per player outlasted, per round
+  sips: number;
+  souls: number; // Pure Chaos: last dice claimed
+  bluffs: number; goodBluffs: number; // BLUFF calls, and the ones that caught a lie
+  exacts: number; goodExacts: number; // EXACTLY calls, and the ones that hit
+  lies: number; // own bids that were called and turned out false
+}
+
+interface Bid { pid: string; q: number; f: number; auto?: boolean }
+
+interface Showdown {
+  kind: "bluff" | "exactly";
+  caller: string;
+  bidder: string;
+  bid: Bid;
+  count: number; // dice showing the face, ones included
+  correct: boolean; // bluff: the bid held up; exactly: the count was exact
+  loser: string | null;
+  gainer: string | null;
+  out: string | null; // lost their last die
+  claimedBy: string | null; // Pure Chaos: took the eliminated player's last die
+  dice: Record<string, number[]>; // everyone's dice at the call
+  auto?: boolean; // the clock made the call
+}
+
+interface Round {
+  no: number;
+  seats: string[]; // clockwise
+  dice: Record<string, number[]>;
+  start: Record<string, number>; // dice at the start of the round
+  out: string[]; // elimination order
+  hand: number;
+  turn: string;
+  bid: Bid | null;
+  bids: Bid[];
+  show: Showdown | null;
+  starter: string; // opens the next hand
+  winner: string | null;
+  champion: string | null; // started with a bonus die
+  fallen: string | null; // started with one die less
+  sips: Record<string, number>;
+  pts: Record<string, number>;
+}
+
+interface RoomState {
+  build?: string;
+  code: string;
+  createdAt: number;
+  lastActivity: number;
+  phase: Phase;
+  phaseEndsAt: number | null;
+  hostId: string | null;
+  players: Record<string, Player>;
+  settings: Settings | null;
+  gameNo: number;
+  // lobby choices (host)
+  mode: Mode;
+  rounds: number; // 1 = single round, 3 or 5 = championship
+  party: boolean; // optional drinking rules
+  // the game
+  roundNo: number;
+  totalRounds: number;
+  round: Round | null;
+  history: { no: number; winner: string; out: string[]; champion: string | null; fallen: string | null }[];
+  shot: string[]; // final: worst championship takes a shot
+}
+
+const IDLE_TTL_MS = 3 * 60 * 60 * 1000;
+const FACES = [2, 3, 4, 5, 6];
+
+function clean(v: unknown, max: number): string {
+  return String(v ?? "").replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim().slice(0, max);
+}
+export function rid(n = 8): string {
+  const abc = "abcdefghijkmnpqrstuvwxyz23456789";
+  return Array.from(crypto.getRandomValues(new Uint8Array(n)), (x) => abc[x % abc.length]).join("");
+}
+function rand(n: number): number {
+  // Unbiased 0..n-1.
+  const lim = Math.floor(0x100000000 / n) * n;
+  let x: number;
+  do x = crypto.getRandomValues(new Uint32Array(1))[0]; while (x >= lim);
+  return x % n;
+}
+export function shuffle<T>(arr: T[]): T[] {
+  const a = [...arr];
+  for (let i = a.length - 1; i > 0; i--) { const j = rand(i + 1); [a[i], a[j]] = [a[j], a[i]]; }
+  return a;
+}
+const roll = (n: number) => Array.from({ length: n }, () => 1 + rand(6)).sort((a, b) => a - b);
+
+// A raise: more dice (any face), or the same number of dice with a higher face.
+export function beats(q: number, f: number, prev: { q: number; f: number } | null): boolean {
+  if (!prev) return true;
+  return q > prev.q || (q === prev.q && f > prev.f);
+}
+
+export class Room extends DurableObject<Env> {
+  state: RoomState | null = null;
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    ctx.blockConcurrencyWhile(async () => {
+      this.state = (await ctx.storage.get<RoomState>("state")) ?? null;
+      const s = this.state;
+      if (s && s.build !== BUILD) {
+        // Room from an older version: keep the code and the players, drop any game in progress.
+        s.build = BUILD;
+        s.mode = s.mode ?? "normal"; s.rounds = s.rounds ?? 3; s.party = s.party ?? true;
+        this.resetGame(s);
+        for (const p of Object.values(s.players ?? {})) {
+          if (!p.avatar || !AVATAR_IDS.has(p.avatar)) p.avatar = shuffle(AVATARS.map((a) => a.id))[0];
+          p.style = Number.isInteger(p.style) ? p.style % 4 : 0;
+          this.resetPlayer(p);
+        }
+        await ctx.storage.put("state", s);
+      }
+    });
+  }
+
+  resetPlayer(p: Player) {
+    p.wins = 0; p.pts = 0; p.sips = 0; p.souls = 0; p.bluffs = 0; p.goodBluffs = 0; p.exacts = 0; p.goodExacts = 0; p.lies = 0;
+  }
+
+  resetGame(s: RoomState) {
+    s.phase = "lobby"; s.phaseEndsAt = null; s.settings = null;
+    s.roundNo = 0; s.totalRounds = 0; s.round = null; s.history = []; s.shot = [];
+  }
+
+  async save() {
+    if (!this.state) return;
+    await this.ctx.storage.put("state", this.state);
+    await this.schedule();
+  }
+
+  async schedule() {
+    if (!this.state) return;
+    const idleAt = this.state.lastActivity + IDLE_TTL_MS;
+    const at = this.state.phaseEndsAt ? Math.min(this.state.phaseEndsAt, idleAt) : idleAt;
+    await this.ctx.storage.setAlarm(at);
+  }
+
+  configStub() { return this.env.CONFIG.get(this.env.CONFIG.idFromName("global")); }
+
+  // ---- RPC from the worker ---------------------------------------------------
+  async create(code: string): Promise<boolean> {
+    if (this.state && Date.now() - this.state.lastActivity < IDLE_TTL_MS) return false;
+    const now = Date.now();
+    const s = { build: BUILD, code, createdAt: now, lastActivity: now, hostId: null, players: {}, gameNo: 0, mode: "normal", rounds: 3, party: true } as unknown as RoomState;
+    this.resetGame(s);
+    this.state = s;
+    await this.save();
+    return true;
+  }
+
+  async exists(): Promise<boolean> {
+    return !!this.state && Date.now() - this.state.lastActivity < IDLE_TTL_MS;
+  }
+
+  async fetch(req: Request): Promise<Response> {
+    if (req.headers.get("Upgrade") !== "websocket") return new Response("Expected websocket", { status: 426 });
+    const pair = new WebSocketPair();
+    const [client, server] = Object.values(pair);
+    this.ctx.acceptWebSocket(server);
+    server.serializeAttachment({ pid: null });
+    if (!(await this.exists())) {
+      server.send(JSON.stringify({ t: "error", code: "no_room", message: "This room doesn't exist (anymore)." }));
+      server.close(4404, "no room");
+    }
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  // ---- WebSocket handlers (hibernation API) ---------------------------------
+  async webSocketMessage(ws: WebSocket, raw: string | ArrayBuffer) {
+    try { await this.handleMessage(ws, raw); }
+    catch (e: any) { console.error("room message failed", this.state?.code, e?.stack || e); try { this.sendError(ws, "server", "Something glitched. Try again."); } catch {} }
+  }
+
+  async handleMessage(ws: WebSocket, raw: string | ArrayBuffer) {
+    if (!this.state) return;
+    let msg: any;
+    try { msg = JSON.parse(typeof raw === "string" ? raw : new TextDecoder().decode(raw)); } catch { return; }
+    const att = (ws.deserializeAttachment() ?? {}) as { pid: string | null };
+    const s = this.state;
+
+    if (msg.t === "ping") { ws.send(JSON.stringify({ t: "pong", serverNow: Date.now() })); return; }
+    s.lastActivity = Date.now();
+    if (msg.t === "join") return this.onJoin(ws, msg);
+    if (msg.t === "present") return this.onPresent(ws);
+
+    const pid = att.pid;
+    if (!pid || !s.players[pid]) { this.sendError(ws, "not_joined", "Join the room first."); return; }
+    const isHost = s.hostId === pid;
+    const me = s.players[pid];
+
+    switch (msg.t) {
+      case "start":
+        if (!isHost) return this.sendError(ws, "not_host", "Only the host can start.");
+        return this.startGame(ws);
+      case "avatar":
+        if (!AVATAR_IDS.has(msg.id)) return;
+        me.avatar = msg.id;
+        return this.commit();
+      case "style":
+        if (![0, 1, 2, 3].includes(Number(msg.style))) return;
+        me.style = Number(msg.style);
+        return this.commit();
+      case "setup": {
+        if (!isHost || s.phase !== "lobby") return;
+        if (msg.mode === "normal" || msg.mode === "chaos") s.mode = msg.mode;
+        if ([1, 3, 5].includes(Number(msg.rounds))) s.rounds = Number(msg.rounds);
+        if (typeof msg.party === "boolean") s.party = msg.party;
+        return this.commit();
+      }
+      case "bid":
+        return this.onBid(ws, pid, Number(msg.q), Number(msg.f));
+      case "bluff":
+      case "exactly":
+        return this.onCall(ws, pid, msg.t);
+      case "skip":
+        if (!isHost || s.phase === "lobby" || s.phase === "final") return;
+        return this.advance();
+      case "again":
+        if (!isHost || s.phase !== "final") return;
+        this.resetGame(s);
+        return this.commit();
+      case "kick": {
+        if (!isHost || msg.pid === pid || !s.players[msg.pid]) return;
+        for (const other of this.ctx.getWebSockets()) {
+          const a = other.deserializeAttachment() as { pid: string | null };
+          if (a?.pid === msg.pid) { other.send(JSON.stringify({ t: "kicked" })); other.close(4000, "kicked"); }
+        }
+        this.dropFromRound(msg.pid);
+        delete s.players[msg.pid];
+        if (s.phase === "roundEnd" || s.phase === "lobby" || s.phase === "final") return this.commit();
+        return this.afterDrop();
+      }
+    }
+  }
+
+  async commit() {
+    await this.save();
+    this.broadcast();
+  }
+
+  async webSocketClose(ws: WebSocket) { try { if ((ws.deserializeAttachment() as any)?.screen) { this.broadcast(ws); return; } await this.onDisconnect(ws); } catch (e: any) { console.error("close failed", e?.stack || e); } }
+  async webSocketError(ws: WebSocket) { try { await this.onDisconnect(ws); } catch (e: any) { console.error("error handler failed", e?.stack || e); } }
+
+  async onDisconnect(ws: WebSocket) {
+    const s = this.state;
+    if (!s) return;
+    const att = ws.deserializeAttachment() as { pid: string | null } | null;
+    const pid = att?.pid;
+    if (!pid || !s.players[pid]) return;
+    const stillOpen = this.ctx.getWebSockets().some((o) => o !== ws && o.readyState === WebSocket.OPEN && (o.deserializeAttachment() as any)?.pid === pid);
+    if (stillOpen) return;
+    s.players[pid].connected = false;
+    if (s.phase === "lobby" && !s.gameNo) delete s.players[pid];
+    if (s.hostId === pid) s.hostId = this.connectedIds()[0] ?? s.hostId;
+    // Gone on their own turn: the clock gets short, then it plays for them.
+    if (s.phase === "bid" && s.round?.turn === pid && s.phaseEndsAt) s.phaseEndsAt = Math.min(s.phaseEndsAt, Date.now() + 10000);
+    await this.commit();
+  }
+
+  async alarm() {
+    try { await this.onAlarm(); }
+    catch (e: any) {
+      console.error("room alarm failed", this.state?.code, e?.stack || e);
+      if (this.state?.phaseEndsAt) { this.state.phaseEndsAt = Date.now() + 3000; await this.save(); }
+    }
+  }
+
+  async onAlarm() {
+    const s = this.state;
+    if (!s) return;
+    const now = Date.now();
+    if (now - s.lastActivity >= IDLE_TTL_MS) {
+      for (const ws of this.ctx.getWebSockets()) ws.close(4410, "expired");
+      await this.ctx.storage.deleteAll();
+      this.state = null;
+      return;
+    }
+    if (s.phaseEndsAt && now >= s.phaseEndsAt - 250) await this.advance();
+    else await this.schedule();
+  }
+
+  // ---- Joining -----------------------------------------------------------------
+  async onJoin(ws: WebSocket, msg: any) {
+    const s = this.state!;
+    let player = msg.pid && s.players[msg.pid];
+    if (player && player.token === msg.token) {
+      player.connected = true;
+    } else {
+      const max = s.settings?.game.maxPlayers ?? (await this.configStub().get()).game.maxPlayers;
+      if (Object.keys(s.players).length >= max) return this.sendError(ws, "full", `This table is full (${max} players).`);
+      let name = clean(msg.name, 16) || "Player";
+      const taken = new Set(Object.values(s.players).map((p) => p.name.toLowerCase()));
+      let n = 2;
+      const base = name;
+      while (taken.has(name.toLowerCase())) name = `${base.slice(0, 14)}${n++}`;
+      const takenAv = new Set(Object.values(s.players).map((p) => p.avatar));
+      const freeAv = AVATARS.map((a) => a.id).filter((a) => !takenAv.has(a));
+      const avatar = shuffle(freeAv.length ? freeAv : AVATARS.map((a) => a.id))[0];
+      const style = Object.keys(s.players).length % 4;
+      player = { id: rid(10), name, token: rid(24), connected: true, joinedAt: Date.now(), avatar, style } as Player;
+      this.resetPlayer(player);
+      s.players[player.id] = player;
+    }
+    if (!s.hostId || !s.players[s.hostId] || !s.players[s.hostId].connected) s.hostId = player.id;
+    ws.serializeAttachment({ pid: player.id });
+    ws.send(JSON.stringify({ t: "welcome", pid: player.id, token: player.token, code: s.code, build: BUILD }));
+    await this.commit();
+  }
+
+  // Presentation Mode: a big screen (TV, beamer) that watches the table without playing.
+  async onPresent(ws: WebSocket) {
+    const s = this.state!;
+    ws.serializeAttachment({ pid: null, screen: true });
+    ws.send(JSON.stringify({ t: "welcome", screen: true, code: s.code, build: BUILD }));
+    await this.commit();
+  }
+
+  // ---- Engine ----------------------------------------------------------------
+  connectedIds(): string[] {
+    return Object.values(this.state!.players).sort((a, b) => a.joinedAt - b.joinedAt).filter((p) => p.connected).map((p) => p.id);
+  }
+
+  setPhase(phase: Phase, seconds: number | null) {
+    const s = this.state!;
+    s.phase = phase;
+    s.phaseEndsAt = seconds ? Date.now() + seconds * 1000 : null;
+  }
+
+  active(r: Round): string[] { return r.seats.filter((id) => (r.dice[id]?.length ?? 0) > 0 && !r.out.includes(id)); }
+  totalDice(r: Round): number { return this.active(r).reduce((n, id) => n + r.dice[id].length, 0); }
+
+  // Next player still in, clockwise from (and not counting) pid. pid itself may be out already.
+  nextActive(r: Round, pid: string): string {
+    const n = r.seats.length;
+    const i = r.seats.indexOf(pid);
+    for (let k = 1; k <= n; k++) {
+      const id = r.seats[(i + k) % n];
+      if (this.active(r).includes(id)) return id;
+    }
+    return this.active(r)[0];
+  }
+
+  async startGame(ws: WebSocket) {
+    const s = this.state!;
+    if (s.phase !== "lobby" && s.phase !== "final") return;
+    const settings = await this.configStub().get();
+    const connected = this.connectedIds();
+    if (connected.length < settings.game.minPlayers) return this.sendError(ws, "too_few", `You need at least ${settings.game.minPlayers} players.`);
+    this.resetGame(s);
+    s.settings = settings;
+    for (const p of Object.values(s.players)) {
+      if (!p.connected) { delete s.players[p.id]; continue; }
+      this.resetPlayer(p);
+    }
+    s.gameNo += 1;
+    s.totalRounds = s.rounds || settings.game.rounds;
+    await this.nextRound();
+  }
+
+  // Championship mode: last round's winner starts with a bonus die, the first to fall with one die less.
+  async nextRound() {
+    const s = this.state!;
+    const st = s.settings!;
+    const seats = this.connectedIds();
+    if (s.roundNo >= s.totalRounds || seats.length < 2) return this.finish();
+    const last = s.history[s.history.length - 1];
+    const champion = last && seats.includes(last.winner) ? last.winner : null;
+    const fallen = last && last.out[0] && seats.includes(last.out[0]) && last.out[0] !== champion ? last.out[0] : null;
+    const start: Record<string, number> = {};
+    for (const id of seats) start[id] = id === champion ? st.dice.start + 1 : id === fallen ? Math.max(1, st.dice.start - 1) : st.dice.start;
+    s.roundNo += 1;
+    // The first round opens with a random player, later rounds with the champion (or whoever sits next).
+    const opener = champion ?? (last ? seats[0] : seats[rand(seats.length)]);
+    s.round = {
+      no: s.roundNo, seats, dice: {}, start, out: [], hand: 0, turn: opener, bid: null, bids: [], show: null,
+      starter: opener, winner: null, champion, fallen, sips: {}, pts: {},
+    };
+    for (const id of seats) s.round.dice[id] = Array(start[id]).fill(0);
+    await this.nextHand();
+  }
+
+  async nextHand() {
+    const s = this.state!;
+    const r = s.round!;
+    r.hand += 1;
+    for (const id of this.active(r)) r.dice[id] = roll(r.dice[id].length);
+    r.bid = null; r.bids = []; r.show = null;
+    r.turn = this.active(r).includes(r.starter) ? r.starter : this.nextActive(r, r.starter);
+    this.setPhase("roll", s.settings!.timers.rollSeconds);
+    await this.commit();
+  }
+
+  turnTimer() {
+    const s = this.state!;
+    const p = s.players[s.round!.turn];
+    const secs = s.settings!.timers.turnSeconds;
+    this.setPhase("bid", p?.connected ? secs : Math.min(10, secs));
+  }
+
+  async onBid(ws: WebSocket, pid: string, q: number, f: number, auto = false) {
+    const s = this.state!;
+    const r = s.round;
+    if (s.phase !== "bid" || !r) return this.sendError(ws, "closed", "Not bidding right now.");
+    if (r.turn !== pid) return this.sendError(ws, "not_turn", "Not your turn.");
+    if (!Number.isInteger(q) || !FACES.includes(f) || q < 1) return this.sendError(ws, "bad_bid", "Pick a number of dice and a face from 2 to 6.");
+    if (q > this.totalDice(r)) return this.sendError(ws, "bad_bid", `Only ${this.totalDice(r)} dice on the table. Call BLUFF or EXACTLY.`);
+    if (!beats(q, f, r.bid)) return this.sendError(ws, "low_bid", "Raise it: more dice, or the same number with a higher face.");
+    r.bid = { pid, q, f, ...(auto ? { auto: true } : {}) };
+    r.bids.push(r.bid);
+    r.turn = this.nextActive(r, pid);
+    this.turnTimer();
+    await this.commit();
+  }
+
+  async onCall(ws: WebSocket | null, pid: string, kind: "bluff" | "exactly", auto = false) {
+    const s = this.state!;
+    const r = s.round;
+    if (s.phase !== "bid" || !r) return ws && this.sendError(ws, "closed", "Not bidding right now.");
+    if (r.turn !== pid) return ws && this.sendError(ws, "not_turn", "Not your turn.");
+    if (!r.bid) return ws && this.sendError(ws, "no_bid", "Nothing to call yet. Open with a bid.");
+    const st = s.settings!;
+    const bid = r.bid;
+    const dice: Record<string, number[]> = {};
+    for (const id of this.active(r)) dice[id] = [...r.dice[id]];
+    const count = Object.values(dice).flat().filter((d) => d === bid.f || d === 1).length;
+    const caller = s.players[pid], bidder = s.players[bid.pid];
+    const show: Showdown = { kind, caller: pid, bidder: bid.pid, bid, count, correct: false, loser: null, gainer: null, out: null, claimedBy: null, dice, ...(auto ? { auto: true } : {}) };
+    let other: string; // the other side of the showdown: claims the soul in Pure Chaos
+    if (kind === "bluff") {
+      show.correct = count >= bid.q;
+      show.loser = show.correct ? pid : bid.pid;
+      other = show.correct ? bid.pid : pid;
+      if (caller) { caller.bluffs += 1; if (!show.correct) caller.goodBluffs += 1; }
+      if (!show.correct && bidder) bidder.lies += 1;
+    } else {
+      show.correct = count === bid.q;
+      if (caller) { caller.exacts += 1; if (show.correct) caller.goodExacts += 1; }
+      if (show.correct) show.gainer = pid; else show.loser = pid;
+      other = bid.pid;
+    }
+    if (show.gainer) {
+      if (r.dice[pid].length < st.dice.max) r.dice[pid].push(1);
+      r.starter = pid;
+    }
+    if (show.loser) {
+      const lid = show.loser;
+      r.dice[lid].pop();
+      r.starter = lid;
+      if (!r.dice[lid].length) {
+        show.out = lid;
+        this.knockOut(lid);
+        // Pure Chaos: whoever's play caused the fall takes the last die.
+        if (s.mode === "chaos" && this.active(r).includes(other)) {
+          show.claimedBy = other;
+          r.dice[other].push(1);
+          if (s.players[other]) s.players[other].souls += 1;
+        }
+        // Knocked out: the next player still in, clockwise, opens the next hand.
+        r.starter = this.nextActive(r, lid);
+      }
+    }
+    r.show = show;
+    this.setPhase("reveal", st.timers.revealSeconds + (show.claimedBy ? st.timers.chaosSeconds : 0));
+    await this.commit();
+  }
+
+  knockOut(pid: string) {
+    const s = this.state!;
+    const r = s.round!;
+    if (!r.out.includes(pid)) r.out.push(pid);
+    r.dice[pid] = [];
+    if (s.party && s.players[pid]) this.addSips(pid, s.settings!.sips.out);
+  }
+
+  addSips(pid: string, n: number) {
+    const s = this.state!;
+    if (!s.players[pid] || n <= 0) return;
+    if (s.round) s.round.sips[pid] = (s.round.sips[pid] ?? 0) + n;
+    s.players[pid].sips += n;
+  }
+
+  // A kicked player leaves the round without drinking or feeding a chaos claim.
+  dropFromRound(pid: string) {
+    const s = this.state!;
+    const r = s.round;
+    if (!r || !r.seats.includes(pid)) return;
+    if (r.show) delete r.show.dice[pid];
+    if (this.active(r).includes(pid)) {
+      const next = this.nextActive(r, pid);
+      r.dice[pid] = [];
+      if (!r.out.includes(pid)) r.out.push(pid);
+      if (r.turn === pid) r.turn = next;
+      if (r.starter === pid) r.starter = next;
+    }
+    r.seats = r.seats.filter((id) => id !== pid);
+    r.out = r.out.filter((id) => id !== pid);
+  }
+
+  async afterDrop() {
+    const s = this.state!;
+    const r = s.round;
+    if (r && this.active(r).length <= 1 && s.phase !== "reveal") return this.endRound();
+    if (s.phase === "bid") this.turnTimer();
+    return this.commit();
+  }
+
+  async endRound() {
+    const s = this.state!;
+    const r = s.round!;
+    const left = this.active(r);
+    r.winner = left[0] ?? r.out[r.out.length - 1] ?? null;
+    // Championship points: one for every player you outlasted.
+    const order = [...r.out.filter((id) => id !== r.winner), ...(r.winner ? [r.winner] : [])];
+    order.forEach((id, i) => { r.pts[id] = i; if (s.players[id]) s.players[id].pts += i; });
+    if (r.winner && s.players[r.winner]) s.players[r.winner].wins += 1;
+    s.history = [...s.history, { no: r.no, winner: r.winner ?? "", out: r.out.filter((id) => id !== r.winner), champion: r.champion, fallen: r.fallen }];
+    this.setPhase("roundEnd", s.settings!.timers.roundEndSeconds);
+    await this.commit();
+  }
+
+  standings(): Player[] {
+    const s = this.state!;
+    return Object.values(s.players).sort((a, b) => b.wins - a.wins || b.pts - a.pts || b.souls - a.souls || a.joinedAt - b.joinedAt);
+  }
+
+  async finish() {
+    const s = this.state!;
+    s.shot = [];
+    // Party rule: the worst championship takes a shot (everyone tied at the bottom, unless everyone is tied).
+    const played = Object.values(s.players).filter((p) => s.history.some((h) => h.winner === p.id || h.out.includes(p.id)));
+    if (s.party && played.length >= 2) {
+      const score = (p: Player) => p.wins * 1000 + p.pts;
+      const low = Math.min(...played.map(score));
+      const worst = played.filter((p) => score(p) === low);
+      if (worst.length < played.length) for (const p of worst) { s.shot.push(p.id); p.sips += s.settings?.sips.worst ?? 1; }
+    }
+    this.setPhase("final", null);
+    await this.commit();
+  }
+
+  // The clock ran out on a turn: play it safe for them. Open low, raise by one, or call BLUFF on a long shot.
+  async autoPlay() {
+    const s = this.state!;
+    const r = s.round!;
+    const pid = r.turn;
+    const mine = r.dice[pid] ?? [];
+    const has = (f: number) => mine.filter((d) => d === f || d === 1).length;
+    const best = [...FACES].sort((a, b) => has(b) - has(a) || b - a)[0];
+    const total = this.totalDice(r);
+    if (!r.bid) return this.onBid(null as any, pid, Math.max(1, has(best)), best, true);
+    const others = total - mine.length;
+    const expect = has(r.bid.f) + others / 3;
+    if (r.bid.q > expect + 0.5 || r.bid.q + 1 > total) return this.onCall(null, pid, "bluff", true);
+    return this.onBid(null as any, pid, r.bid.q + 1, r.bid.f, true);
+  }
+
+  // Timer ran out or the host skipped: take the default for the current phase.
+  async advance() {
+    const s = this.state!;
+    const r = s.round;
+    if (s.phase === "roll") { this.turnTimer(); return this.commit(); }
+    if (s.phase === "bid" && r) return this.autoPlay();
+    if (s.phase === "reveal" && r) return this.active(r).length <= 1 ? this.endRound() : this.nextHand();
+    if (s.phase === "roundEnd") return this.nextRound();
+  }
+
+  // ---- Views -----------------------------------------------------------------
+  sendError(ws: WebSocket | null, code: string, message: string) {
+    ws?.send(JSON.stringify({ t: "error", code, message }));
+  }
+
+  broadcast(closing?: WebSocket) {
+    const sockets = this.ctx.getWebSockets().filter((w) => w !== closing);
+    const screens = sockets.filter((w) => w.readyState === WebSocket.OPEN && (w.deserializeAttachment() as any)?.screen).length;
+    const r = this.state!.round;
+    let view: string | null = null;
+    for (const ws of sockets) {
+      const att = ws.deserializeAttachment() as { pid: string | null; screen?: boolean } | null;
+      if (!att?.pid && !att?.screen) continue;
+      // One public view for everyone; each phone gets only its own dice spliced in.
+      view ??= JSON.stringify({ ...this.view(), screens });
+      const mine = att.pid && r ? r.dice[att.pid] ?? null : null;
+      const out = att.screen
+        ? view.replace('"me":null,"myDice":null', '"me":null,"myDice":null,"screen":true')
+        : view.replace('"me":null,"myDice":null', `"me":${JSON.stringify(att.pid)},"myDice":${JSON.stringify(mine)}`);
+      try { ws.send(out); } catch { /* socket closing */ }
+    }
+  }
+
+  view() {
+    const s = this.state!;
+    const r = s.round;
+    const players = Object.values(s.players).sort((a, b) => a.joinedAt - b.joinedAt).map((x) => ({
+      id: x.id, name: x.name, connected: x.connected, avatar: x.avatar, style: x.style,
+      wins: x.wins, pts: x.pts, sips: x.sips, souls: x.souls, bluffs: x.bluffs, goodBluffs: x.goodBluffs, exacts: x.exacts, goodExacts: x.goodExacts, lies: x.lies,
+      dice: r ? r.dice[x.id]?.length ?? 0 : 0,
+    }));
+    const out: any = {
+      t: "state",
+      me: null,
+      myDice: null,
+      build: BUILD,
+      serverNow: Date.now(),
+      code: s.code,
+      hostId: s.hostId,
+      phase: s.phase,
+      phaseEndsAt: s.phaseEndsAt,
+      gameNo: s.gameNo,
+      roundNo: s.roundNo,
+      totalRounds: s.totalRounds,
+      players,
+      setup: { mode: s.mode, rounds: s.rounds, party: s.party },
+      maxPlayers: s.settings?.game.maxPlayers ?? 8,
+      history: s.history ?? [],
+      shot: s.shot ?? [],
+      standings: this.standings().map((p) => p.id),
+    };
+    if (r) {
+      out.round = {
+        no: r.no, seats: r.seats, start: r.start, out: r.out, hand: r.hand, turn: r.turn, bid: r.bid, bids: r.bids,
+        total: this.totalDice(r), active: this.active(r), winner: r.winner, champion: r.champion, fallen: r.fallen, sips: r.sips, pts: r.pts,
+        // Everyone's dice only once they're on the table.
+        show: s.phase === "reveal" || s.phase === "roundEnd" ? r.show : null,
+      };
+    }
+    return out;
+  }
+}
