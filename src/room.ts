@@ -7,13 +7,17 @@
 //
 // Secrets: every player only ever receives their own dice. Everyone's dice go out to everyone only in a reveal.
 // Ones are wild: they count for whatever face is bid. Bids are on 2 to 6.
+//
+// Enhanced mode adds cards (src/cards.ts): after every hand the survivors draft a power-up or, when far ahead, a curse.
+// Cards change how your dice roll and what you get to see. Hidden dice and other players' cards never leave the server.
 import { DurableObject } from "cloudflare:workers";
 import type { Settings } from "./settings";
 import type { Env } from "./worker";
 import { AVATARS, AVATAR_IDS } from "./avatars";
 import { BUILD } from "./build";
+import { CARD, advantage, cardView, defView, draftFor, rollWith, type CardInst, type Offer } from "./cards";
 
-type Phase = "lobby" | "roll" | "bid" | "reveal" | "roundEnd" | "final";
+type Phase = "lobby" | "roll" | "draft" | "bid" | "reveal" | "roundEnd" | "final";
 type Mode = "normal" | "chaos";
 
 interface Player {
@@ -67,6 +71,12 @@ interface Round {
   fallen: string | null; // started with one die less
   sips: Record<string, number>;
   pts: Record<string, number>;
+  // Enhanced mode
+  inv?: Record<string, CardInst[]>; // cards held (reset every round)
+  cooldown?: Record<string, number>; // hands before the next curse can land
+  offers?: Record<string, Offer & { done: boolean; chose: string | null }>; // the current draft
+  hidden?: Record<string, number[]>; // dice (indexes) their owner can't see this hand
+  glass?: Record<string, number[]>; // dice (indexes) on show for everyone this hand
 }
 
 interface RoomState {
@@ -84,6 +94,7 @@ interface RoomState {
   mode: Mode;
   rounds: number; // 1 = single round, 3 or 5 = championship
   party: boolean; // optional drinking rules
+  enhanced: boolean; // cards on (Enhanced) or off (Classic)
   // the game
   roundNo: number;
   totalRounds: number;
@@ -134,7 +145,7 @@ export class Room extends DurableObject<Env> {
       if (s && s.build !== BUILD) {
         // Room from an older version: keep the code and the players, drop any game in progress.
         s.build = BUILD;
-        s.mode = s.mode ?? "normal"; s.rounds = s.rounds ?? 3; s.party = s.party ?? true;
+        s.mode = s.mode ?? "normal"; s.rounds = s.rounds ?? 3; s.party = s.party ?? true; s.enhanced = s.enhanced ?? false;
         this.resetGame(s);
         for (const p of Object.values(s.players ?? {})) {
           if (!p.avatar || !AVATAR_IDS.has(p.avatar)) p.avatar = shuffle(AVATARS.map((a) => a.id))[0];
@@ -174,7 +185,7 @@ export class Room extends DurableObject<Env> {
   async create(code: string): Promise<boolean> {
     if (this.state && Date.now() - this.state.lastActivity < IDLE_TTL_MS) return false;
     const now = Date.now();
-    const s = { build: BUILD, code, createdAt: now, lastActivity: now, hostId: null, players: {}, gameNo: 0, mode: "normal", rounds: 3, party: true } as unknown as RoomState;
+    const s = { build: BUILD, code, createdAt: now, lastActivity: now, hostId: null, players: {}, gameNo: 0, mode: "normal", rounds: 3, party: true, enhanced: false } as unknown as RoomState;
     this.resetGame(s);
     this.state = s;
     await this.save();
@@ -241,8 +252,13 @@ export class Room extends DurableObject<Env> {
         if (msg.mode === "normal" || msg.mode === "chaos") s.mode = msg.mode;
         if ([1, 3, 5].includes(Number(msg.rounds))) s.rounds = Number(msg.rounds);
         if (typeof msg.party === "boolean") s.party = msg.party;
+        if (typeof msg.cards === "boolean") s.enhanced = msg.cards;
         return this.commit();
       }
+      case "pick":
+        return this.onPick(ws, pid, String(msg.card ?? ""), msg.replace ? String(msg.replace) : null);
+      case "pass":
+        return this.onPick(ws, pid, null, null);
       case "bid":
         return this.onBid(ws, pid, Number(msg.q), Number(msg.f));
       case "bluff":
@@ -413,6 +429,12 @@ export class Room extends DurableObject<Env> {
       starter: opener, winner: null, champion, fallen, sips: {}, pts: {},
     };
     for (const id of seats) s.round.dice[id] = Array(start[id]).fill(0);
+    if (s.enhanced) {
+      // Cards reset every round; the round opens with a draft so everyone starts with something.
+      s.round.inv = Object.fromEntries(seats.map((id) => [id, []]));
+      s.round.cooldown = Object.fromEntries(seats.map((id) => [id, 0]));
+      return this.startDraft();
+    }
     await this.nextHand();
   }
 
@@ -420,11 +442,116 @@ export class Room extends DurableObject<Env> {
     const s = this.state!;
     const r = s.round!;
     r.hand += 1;
-    for (const id of this.active(r)) r.dice[id] = roll(r.dice[id].length);
+    r.hidden = {}; r.glass = {}; r.offers = undefined;
+    for (const id of this.active(r)) {
+      if (!s.enhanced) { r.dice[id] = roll(r.dice[id].length); continue; }
+      const out = rollWith(r.dice[id].length, r.inv?.[id] ?? [], rand);
+      r.dice[id] = out.dice;
+      if (out.hiddenIdx.length) r.hidden[id] = out.hiddenIdx;
+      if (out.glass.length) r.glass[id] = out.glass;
+    }
     r.bid = null; r.bids = []; r.show = null;
     r.turn = this.active(r).includes(r.starter) ? r.starter : this.nextActive(r, r.starter);
     this.setPhase("roll", s.settings!.timers.rollSeconds);
     await this.commit();
+  }
+
+  // ---- Cards (Enhanced) ----------------------------------------------------------
+  // A hand is over: curses tick down, cooldowns run out.
+  tickCards(r: Round) {
+    const cfg = this.state!.settings!.cards;
+    for (const id of r.seats) {
+      const inv = r.inv?.[id];
+      if (!inv) continue;
+      let expired = false;
+      for (const c of inv) if (CARD[c.def]?.category === "curse" && c.hands != null) { c.hands -= 1; if (c.hands <= 0) expired = true; }
+      r.inv![id] = inv.filter((c) => !(CARD[c.def]?.category === "curse" && c.hands != null && c.hands <= 0));
+      if (expired) r.cooldown![id] = cfg.curseCooldown;
+      else if (!r.inv![id].some((c) => CARD[c.def]?.category === "curse")) r.cooldown![id] = Math.max(0, (r.cooldown![id] ?? 0) - 1);
+    }
+  }
+
+  // Everyone still in gets a private draft, all at the same time. Who's behind gets better power-ups,
+  // who's far ahead risks a curse.
+  async startDraft() {
+    const s = this.state!;
+    const r = s.round!;
+    const st = s.settings!;
+    const act = this.active(r);
+    r.offers = {};
+    for (const id of act) {
+      const opp = act.filter((o) => o !== id).map((o) => r.dice[o].length);
+      const adv = advantage(r.dice[id].length, opp, st.dice.start);
+      const offer = draftFor(adv, r.inv![id] ?? [], r.cooldown![id] ?? 0, st.cards, rand);
+      if (offer) r.offers[id] = { ...offer, done: false, chose: null };
+    }
+    if (!Object.keys(r.offers).length) return this.nextHand();
+    this.setPhase("draft", st.cards.draftSeconds);
+    await this.commit();
+  }
+
+  // Take a card (card = id, replace = a held card to give up when the slots are full) or pass (card = null).
+  async onPick(ws: WebSocket, pid: string, card: string | null, replace: string | null) {
+    const s = this.state!;
+    const r = s.round;
+    const offer = r?.offers?.[pid];
+    if (s.phase !== "draft" || !r || !offer || offer.done) return this.sendError(ws, "closed", "No draft for you right now.");
+    if (card === null) {
+      if (offer.mandatory) return this.sendError(ws, "mandatory", "Curses can't be refused. Pick one.");
+      offer.done = true;
+    } else {
+      if (!offer.cards.includes(card)) return this.sendError(ws, "bad_card", "That card isn't on offer.");
+      const err = this.giveCard(pid, card, replace);
+      if (err) return this.sendError(ws, "slots_full", err);
+      offer.done = true; offer.chose = card;
+    }
+    const waiting = Object.entries(r.offers!).some(([id, o]) => !o.done && s.players[id]?.connected);
+    if (!waiting) return this.endDraft();
+    await this.commit();
+  }
+
+  giveCard(pid: string, card: string, replace: string | null): string | null {
+    const s = this.state!;
+    const r = s.round!;
+    const cfg = s.settings!.cards;
+    const def = CARD[card];
+    const inv = (r.inv![pid] ??= []);
+    const slots = def.category === "permanent" ? cfg.permanentSlots : def.category === "consumable" ? cfg.consumableSlots : cfg.curseSlots;
+    const same = inv.filter((c) => CARD[c.def]?.category === def.category);
+    if (same.length >= slots) {
+      if (!replace || !same.some((c) => c.iid === replace)) return "Your slots are full. Pick a card to give up.";
+      r.inv![pid] = inv.filter((c) => c.iid !== replace);
+    }
+    const inst: CardInst = { iid: rid(6), def: card };
+    if (def.category === "curse") inst.hands = def.params.hands ?? cfg.curseHands;
+    if (def.family === "prophet") inst.extra = 2 + rand(5);
+    r.inv![pid].push(inst);
+    return null;
+  }
+
+  // Time's up (or everyone chose): power-ups not taken are skipped, curses land anyway.
+  async endDraft() {
+    const s = this.state!;
+    const r = s.round!;
+    for (const [id, o] of Object.entries(r.offers ?? {})) {
+      if (o.done) continue;
+      o.done = true;
+      if (o.mandatory && this.active(r).includes(id)) {
+        const card = o.cards[rand(o.cards.length)];
+        if (!this.giveCard(id, card, null)) o.chose = card;
+      }
+    }
+    return this.nextHand();
+  }
+
+  // What a player may see of their own dice: hidden ones go to the end as null, so the order gives nothing away.
+  visibleDice(pid: string): (number | null)[] | null {
+    const s = this.state!;
+    const r = s.round;
+    if (!r || !r.dice[pid]) return null;
+    const hid = r.hidden?.[pid] ?? [];
+    if (!hid.length || !(s.phase === "roll" || s.phase === "bid")) return r.dice[pid];
+    return [...r.dice[pid].filter((_, i) => !hid.includes(i)), ...hid.map(() => null)];
   }
 
   turnTimer() {
@@ -522,6 +649,7 @@ export class Room extends DurableObject<Env> {
     const r = s.round;
     if (!r || !r.seats.includes(pid)) return;
     if (r.show) delete r.show.dice[pid];
+    if (r.offers) delete r.offers[pid];
     if (this.active(r).includes(pid)) {
       const next = this.nextActive(r, pid);
       r.dice[pid] = [];
@@ -580,12 +708,12 @@ export class Room extends DurableObject<Env> {
     const s = this.state!;
     const r = s.round!;
     const pid = r.turn;
-    const mine = r.dice[pid] ?? [];
+    const mine = (this.visibleDice(pid) ?? []).filter((d): d is number => d != null);
     const has = (f: number) => mine.filter((d) => d === f || d === 1).length;
     const best = [...FACES].sort((a, b) => has(b) - has(a) || b - a)[0];
     const total = this.totalDice(r);
+    const others = total - (r.dice[pid]?.length ?? 0);
     if (!r.bid) return this.onBid(null as any, pid, Math.max(1, has(best)), best, true);
-    const others = total - mine.length;
     const expect = has(r.bid.f) + others / 3;
     if (r.bid.q > expect + 0.5 || r.bid.q + 1 > total) return this.onCall(null, pid, "bluff", true);
     return this.onBid(null as any, pid, r.bid.q + 1, r.bid.f, true);
@@ -597,7 +725,13 @@ export class Room extends DurableObject<Env> {
     const r = s.round;
     if (s.phase === "roll") { this.turnTimer(); return this.commit(); }
     if (s.phase === "bid" && r) return this.autoPlay();
-    if (s.phase === "reveal" && r) return this.active(r).length <= 1 ? this.endRound() : this.nextHand();
+    if (s.phase === "draft" && r) return this.endDraft();
+    if (s.phase === "reveal" && r) {
+      if (this.active(r).length <= 1) return this.endRound();
+      if (!s.enhanced) return this.nextHand();
+      this.tickCards(r);
+      return r.hand % Math.max(1, s.settings!.cards.draftEvery) === 0 ? this.startDraft() : this.nextHand();
+    }
     if (s.phase === "roundEnd") return this.nextRound();
   }
 
@@ -616,12 +750,26 @@ export class Room extends DurableObject<Env> {
       if (!att?.pid && !att?.screen) continue;
       // One public view for everyone; each phone gets only its own dice spliced in.
       view ??= JSON.stringify({ ...this.view(), screens });
-      const mine = att.pid && r ? r.dice[att.pid] ?? null : null;
       const out = att.screen
         ? view.replace('"me":null,"myDice":null', '"me":null,"myDice":null,"screen":true')
-        : view.replace('"me":null,"myDice":null', `"me":${JSON.stringify(att.pid)},"myDice":${JSON.stringify(mine)}`);
+        : view.replace('"me":null,"myDice":null', `"me":${JSON.stringify(att.pid)},"myDice":${JSON.stringify(att.pid ? this.visibleDice(att.pid) : null)},"mine":${JSON.stringify(att.pid ? this.privateView(att.pid) : null)}`);
       try { ws.send(out); } catch { /* socket closing */ }
     }
+  }
+
+  // Only for that player's phone: their cards, their draft.
+  privateView(pid: string) {
+    const s = this.state!;
+    const r = s.round;
+    if (!r || !s.enhanced) return null;
+    const o = r.offers?.[pid];
+    return {
+      cards: (r.inv?.[pid] ?? []).map(cardView).filter(Boolean),
+      offer: s.phase === "draft" && o ? { kind: o.kind, mandatory: o.mandatory, rarity: o.rarity, done: o.done, chose: o.chose, cards: o.cards.map(defView) } : null,
+      hidden: s.phase === "roll" || s.phase === "bid" ? r.hidden?.[pid]?.length ?? 0 : 0,
+      cooldown: r.cooldown?.[pid] ?? 0,
+      slots: { permanent: s.settings!.cards.permanentSlots, consumable: s.settings!.cards.consumableSlots, curse: s.settings!.cards.curseSlots },
+    };
   }
 
   view() {
@@ -646,7 +794,7 @@ export class Room extends DurableObject<Env> {
       roundNo: s.roundNo,
       totalRounds: s.totalRounds,
       players,
-      setup: { mode: s.mode, rounds: s.rounds, party: s.party },
+      setup: { mode: s.mode, rounds: s.rounds, party: s.party, cards: s.enhanced },
       maxPlayers: s.settings?.game.maxPlayers ?? 8,
       history: s.history ?? [],
       shot: s.shot ?? [],
@@ -659,6 +807,16 @@ export class Room extends DurableObject<Env> {
         // Everyone's dice only once they're on the table.
         show: s.phase === "reveal" || s.phase === "roundEnd" ? r.show : null,
       };
+      if (s.enhanced) {
+        // Public: how many cards each player holds, of which kind and rarity, never what they do.
+        out.round.cards = Object.fromEntries(r.seats.map((id) => [id, (r.inv?.[id] ?? []).map((c) => ({ c: CARD[c.def]?.category, r: CARD[c.def]?.rarity }))]));
+        out.round.draft = s.phase === "draft" && r.offers
+          ? Object.fromEntries(Object.entries(r.offers).map(([id, o]) => [id, { kind: o.kind, done: o.done, took: o.chose ? CARD[o.chose]?.rarity ?? null : null }]))
+          : null;
+        // Glass Hand: that die is on show for everyone while the hand is played.
+        const live = s.phase === "roll" || s.phase === "bid";
+        out.round.glass = live ? Object.fromEntries(Object.entries(r.glass ?? {}).map(([id, idx]) => [id, idx.map((i) => r.dice[id]?.[i]).filter((v) => v != null)])) : {};
+      }
     }
     return out;
   }

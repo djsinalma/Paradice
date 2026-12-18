@@ -2,9 +2,9 @@
 // this file only renders state and sends player actions.
 
 // Must match src/build.ts. A different server build makes the page reload itself.
-const BUILD = "2026-12-18.7";
+const BUILD = "2026-12-18.8";
 
-import * as Fx from "/fx.js?v=2026-12-18.7";
+import * as Fx from "/fx.js?v=2026-12-18.8";
 // Sin Radio lives on sinlash (one playlist for all the games).
 Fx.setRadio("https://sinlash.sinalma-official.workers.dev/audio/radio.json");
 
@@ -412,7 +412,8 @@ function dieSvg(v, style = 0) {
     + `<rect x="9" y="8" width="82" height="80" rx="17" fill="none" stroke="#fff" stroke-opacity="0.12" stroke-width="2"/>${pips}</svg>`;
 }
 function dieEl(v, style, cls = "") {
-  const el = h("span", { class: `die ${cls}`, "data-v": v || "" });
+  // null = a die its owner can't see (Blind Spot): blank with a question mark.
+  const el = h("span", { class: `die ${cls} ${v === null ? "die--hidden" : ""}`, "data-v": v || "" });
   el.innerHTML = dieSvg(v, style);
   return el;
 }
@@ -449,6 +450,8 @@ function seatsEl({ tv = false, showDice = null } = {}) {
       h("span", { class: "seat__av" }, h("img", { src: avSrc(p.avatar), alt: "" }), out ? h("span", { class: "seat__x" }, "✕") : null,
         r.champion === id ? crownIcon("seat__crown") : null),
       h("span", { class: "seat__name" }, p.name),
+      cardChips(id),
+      r.glass?.[id]?.length ? h("span", { class: "seat__glass", title: "Glass Hand: on show for everyone" }, r.glass[id].map((v) => dieEl(v, p.style, "die--xs"))) : null,
       showDice && showDice[id]
         ? h("span", { class: "seat__dice" }, showDice[id].map((v) => dieEl(v, p.style, "die--xs")))
         : h("span", { class: "seat__n" }, out ? "out" : h("span", {}, h("b", {}, p.dice), ` di${p.dice === 1 ? "e" : "ce"}`)));
@@ -522,6 +525,7 @@ function rulesList() {
     h("li", {}, h("span", { class: "pixel" }, "!!"), h("span", {}, h("b", {}, "BLUFF"), ": all cups up. Bid was wrong, the bidder loses a die. Bid was right, the caller loses one.")),
     h("li", {}, h("span", { class: "pixel" }, "=="), h("span", {}, h("b", {}, "EXACTLY"), ": spot on and you win a die back. Off by any number and you lose one.")),
     h("li", {}, h("span", { class: "pixel" }, "04"), h("span", {}, "No dice left, you're out. Last one holding dice wins the round.")),
+    h("li", {}, h("span", { class: "pixel" }, "★"), h("span", {}, h("b", {}, "ENHANCED"), ": after every hand you pick 1 of 3 cards. Pink power-ups help, blue curses hurt, more stars = rarer. The further behind you are, the better your cards. Far ahead? You draw a curse.")),
   );
 }
 
@@ -538,6 +542,10 @@ function setupCard() {
        ["chaos", "Pure Chaos", "High stakes", "Same rules, but knock someone out and you claim their last die. Soul claimed."]].map(([v, t, sub, txt]) =>
         h("button", { class: `mode mode--${v} ${st.mode === v ? "is-on" : ""}`, disabled: !host, "aria-pressed": String(st.mode === v), onclick: () => { Fx.fx("select"); send({ t: "setup", mode: v }); } },
           h("span", { class: "mode__t" }, t), h("span", { class: "pixel mode__sub" }, sub), h("span", { class: "mode__txt" }, txt)))),
+    h("div", { class: "setup-row" }, h("span", { class: "label" }, "Cards"), seg([[false, "Classic"], [true, "Enhanced"]], !!st.cards, "cards")),
+    h("p", { class: "muted", style: "font-size:13px;margin:0" }, st.cards
+      ? "Enhanced: after every hand you draft a card. Power-ups load your dice, transform faces or ban the bad ones. Too far ahead and you draw a curse instead."
+      : "Classic: pure dice, pure bluff. No cards."),
     h("div", { class: "setup-row" }, h("span", { class: "label" }, "Rounds"), seg([[1, "Single"], [3, "Champ 3"], [5, "Champ 5"]], st.rounds, "rounds")),
     st.rounds > 1 ? h("p", { class: "muted", style: "font-size:13px;margin:0" }, "Championship: the round's champion starts the next one with an extra die, the first to fall with one less.") : null,
     h("div", { class: "setup-row" }, h("span", { class: "label" }, "Party rules"), seg([[true, "On"], [false, "Off"]], st.party, "party")),
@@ -619,6 +627,94 @@ function renderLobby() {
   );
 }
 
+// ---- cards (Enhanced) ---------------------------------------------------------------
+// Power-ups are brand pink, curses brand blue. Stars show the rarity, like a trading card.
+const RARITY = ["common", "uncommon", "rare", "epic", "legendary"];
+const CAT_LABEL = { permanent: "Power-up · permanent", consumable: "Power-up · one shot", curse: "Curse" };
+const stars = (n) => "★".repeat(n + 1);
+function playCard(c, { mini = false, on = false, onclick = null } = {}) {
+  const curse = c.category === "curse";
+  const type = curse ? `Curse${c.hands ? ` · ${c.hands} hand${c.hands === 1 ? "" : "s"} left` : ""}` : CAT_LABEL[c.category];
+  return h(onclick ? "button" : "div", { class: `pc ${curse ? "pc--curse" : "pc--power"} ${c.rarity >= 4 ? "pc--legend" : ""} ${mini ? "pc--mini" : ""} ${on ? "is-on" : ""}`, onclick, "aria-pressed": onclick ? String(on) : null, "aria-label": onclick ? `${c.name}, ${RARITY[c.rarity]}` : null },
+    h("span", { class: "pc__in" },
+      h("span", { class: "pc__name" }, c.name),
+      h("span", { class: "pc__type" }, type),
+      h("span", { class: "pc__stars", "aria-label": RARITY[c.rarity] }, stars(c.rarity)),
+      mini ? null : h("span", { class: "pc__art" }, c.icon),
+      h("span", { class: "pc__desc" }, c.desc)));
+}
+// Small public markers: everyone sees how many cards someone holds and how rare, never what they do.
+function cardChips(id) {
+  const list = rnd()?.cards?.[id] ?? [];
+  if (!list.length) return null;
+  return h("span", { class: "chips" }, list.map((c) => h("span", { class: `chip ${c.c === "curse" ? "chip--curse" : ""}`, title: c.c === "curse" ? "curse" : "power-up" }, stars(c.r))));
+}
+// My cards during a hand: one line, tap to read them.
+function myCardsEl() {
+  const mine = state.mine?.cards ?? [];
+  if (!state.setup?.cards) return null;
+  return h("details", { class: "card mycards", open: ui.cardsOpen || null, ontoggle: (e) => { ui.cardsOpen = e.target.open; } },
+    h("summary", { class: "row mycards__sum" },
+      h("span", { class: "eyebrow" }, "your cards"),
+      mine.length ? h("span", { class: "mycards__icons" }, mine.map((c) => h("span", { class: `mycards__i ${c.category === "curse" ? "is-curse" : ""}` }, c.icon))) : h("span", { class: "muted" }, "none yet"),
+      h("span", { class: "pixel muted" }, "+")),
+    mine.length ? h("div", { class: "mycards__list" }, mine.map((c) => playCard(c, { mini: true }))) : h("p", { class: "muted" }, "You'll draft one after the hand."),
+    state.mine?.hidden ? h("p", { class: "mycards__note" }, `${state.mine.hidden} of your dice ${state.mine.hidden === 1 ? "is" : "are"} hidden from you. They still count.`) : null);
+}
+
+// Redraw the draft in place after a tap, without dealing the cards again.
+function redraw() { const el = renderDraft(); el.classList.add("no-anim", "is-redraw"); return el; }
+function renderDraft() {
+  const r = rnd();
+  const o = state.mine?.offer;
+  const head = hud(`round ${r.no}${state.totalRounds > 1 ? "/" + state.totalRounds : ""} · card draft`);
+  if (!o || o.done) {
+    const took = o?.chose ? o.cards.find((c) => c.id === o.chose) : null;
+    return h("section", { class: "screen" }, head,
+      h("div", { class: "card center draft-wait" },
+        took ? h("p", { class: "eyebrow" }, o.kind === "curse" ? "cursed" : "yours") : null,
+        took ? playCard(took) : h("p", { class: "draft-wait__t" }, r.active.includes(state.me) ? "No draft for you this time." : "Card draft"),
+        h("p", { class: "muted" }, "Waiting for the others to pick…")),
+      draftStatus(),
+      myCardsEl());
+  }
+  const key = `${state.gameNo}:${r.no}:${r.hand}`;
+  if (ui.draft?.key !== key) ui.draft = { key, card: null, replace: null };
+  const d = ui.draft;
+  const curse = o.kind === "curse";
+  const picked = o.cards.find((c) => c.id === d.card);
+  const held = (state.mine?.cards ?? []).filter((c) => picked && c.category === picked.category);
+  const full = picked && held.length >= (state.mine?.slots?.[picked.category] ?? 1);
+  const box = h("section", { class: `screen draft ${curse ? "draft--curse" : ""}` }, head,
+    h("div", { class: "draft__head" },
+      h("span", { class: "eyebrow" }, curse ? "you're too far ahead" : r.hand === 0 ? "pick your opener" : "card draft"),
+      h("p", { class: "draft__t" }, curse ? "Pick your poison" : "Pick a power-up"),
+      h("p", { class: "muted" }, curse ? "A curse lands no matter what. Choose the one you can play around." : "Take one, or pass. Only you see your cards.")),
+    h("div", { class: "draft__cards" }, o.cards.map((c) => playCard(c, { on: d.card === c.id, onclick: () => { d.card = c.id; d.replace = null; Fx.fx("select"); box.replaceWith(redraw()); } }))),
+    full ? h("div", { class: "card draft__swap" },
+      h("span", { class: "label" }, "Slots full. Give one up:"),
+      h("div", { class: "draft__held" }, held.map((c) => playCard(c, { mini: true, on: d.replace === c.iid, onclick: () => { d.replace = c.iid; Fx.fx("tap"); box.replaceWith(redraw()); } })))) : null,
+    h("div", { class: "sticky-cta draft__cta" },
+      h("button", { class: `btn ${curse ? "btn--curse" : ""}`, disabled: !picked || (full && !d.replace), onclick: () => { Fx.fx(curse ? "lose" : "gain"); send({ t: "pick", card: d.card, replace: d.replace }); } },
+        !picked ? "Tap a card" : full && !d.replace ? "Pick a card to give up" : curse ? `Take ${picked.name}` : `Take ${picked.name}`),
+      curse ? null : h("button", { class: "btn btn--ghost", onclick: () => { Fx.fx("tap"); send({ t: "pass" }); } }, "Pass")),
+  );
+  return box;
+}
+// Who's still choosing. Public: power-up or curse, and how rare the pick was.
+function draftStatus({ tv = false } = {}) {
+  const r = rnd();
+  const dr = r.draft || {};
+  return h("div", { class: `dstat ${tv ? "dstat--tv" : ""}` }, r.seats.filter((id) => !r.out.includes(id)).map((id) => {
+    const p = byId(id), x = dr[id];
+    return h("div", { class: `dstat__p ${x?.kind === "curse" ? "is-curse" : ""} ${x?.done ? "is-done" : ""}` },
+      h("img", { src: avSrc(p?.avatar ?? "sin-alma"), alt: "" }),
+      h("span", { class: "dstat__name" }, p?.name ?? "?"),
+      h("span", { class: "dstat__what" }, !x ? "no draft" : x.kind === "curse" ? (x.done ? `cursed ${stars(x.took ?? 0)}` : "draws a CURSE…") : x.done ? (x.took != null ? `took ${stars(x.took)}` : "passed") : "picking…"),
+      cardChips(id));
+  }));
+}
+
 // ---- my cup --------------------------------------------------------------------------------
 // While the table rolls, the cup shakes. Then it lifts and the dice tumble out onto the table, faces still
 // spinning, and land on what you rolled. Tap the cup to cover them again, tap again to peek.
@@ -652,7 +748,7 @@ function tumbleFaces(el, v, style, ms) {
   const t0 = performance.now();
   const step = () => {
     if (!el.isConnected && performance.now() - t0 > 50) return;
-    if (performance.now() - t0 >= ms) { el.innerHTML = dieSvg(v, style); el.dataset.v = v; return; }
+    if (performance.now() - t0 >= ms) { el.innerHTML = dieSvg(v, style); el.dataset.v = v ?? ""; el.classList.toggle("die--hidden", v === null); return; }
     el.innerHTML = dieSvg(1 + Math.floor(Math.random() * 6), style);
     setTimeout(step, 75);
   };
@@ -669,6 +765,7 @@ function renderRoll() {
       h("p", { class: "roll-card__t" }, "Shake it!"),
       h("p", { class: "muted" }, `${r.total} dice on the table. ${nameOf(r.turn)} opens.`)),
     inRound ? cupEl({ shaking: true }) : spectatorNote(),
+    inRound ? myCardsEl() : null,
   );
 }
 
@@ -696,7 +793,7 @@ function bidPicker() {
   const draw = () => {
     pk.q = Math.max(minFor(pk.f), Math.min(total, pk.q));
     const ok = pk.q <= total && pk.q >= minFor(pk.f);
-    box.replaceChildren(
+    box.replaceChildren(...[
       h("div", { class: "picker__row" },
         h("button", { class: "picker__step", "aria-label": "Fewer dice", disabled: pk.q <= minFor(pk.f), onclick: () => { pk.q--; Fx.fx("tap"); draw(); } }, "−"),
         h("span", { class: "picker__q" }, h("b", {}, pk.q), " ×"),
@@ -710,7 +807,7 @@ function bidPicker() {
       cur ? h("div", { class: "calls" },
         h("button", { class: "btn btn--call btn--bluff", onclick: () => { Fx.fx("call"); send({ t: "bluff" }); } }, "Bluff!"),
         h("button", { class: "btn btn--call btn--exact", onclick: () => { Fx.fx("call"); send({ t: "exactly" }); } }, "Exactly!")) : null,
-    );
+    ].filter(Boolean));
   };
   draw();
   return box;
@@ -733,6 +830,7 @@ function renderBid() {
           bidPicker())
       : h("div", { class: "card center wait-card" }, h("p", { class: "pixel" }, `${nameOf(r.turn)} is thinking…`)),
     inRound ? cupEl() : spectatorNote(),
+    inRound ? myCardsEl() : null,
   );
 }
 
@@ -977,7 +1075,7 @@ function pLobby() {
         : h("p", { class: "pres__empty muted" }, "Nobody at the table yet. Grab your phone and scan the code."),
       h("div", { class: "pres__info" },
         h("p", {}, players.length < 2 ? "Need 1 more to start (2 to 8 players)." : host ? `${host.name} starts the game from their phone.` : "Ready when you are."),
-        h("p", { class: "muted" }, `${st.mode === "chaos" ? "Pure Chaos" : "Normal mode"} · ${st.rounds === 1 ? "single round" : `championship, ${st.rounds} rounds`}${st.party ? " · party rules on" : ""}`),
+        h("p", { class: "muted" }, `${st.mode === "chaos" ? "Pure Chaos" : "Normal mode"}${st.cards ? " · Enhanced (cards)" : ""} · ${st.rounds === 1 ? "single round" : `championship, ${st.rounds} rounds`}${st.party ? " · party rules on" : ""}`),
       ),
     ),
   );
@@ -995,6 +1093,14 @@ function pGame() {
         h("p", { class: "pgame__meta" }, `${r.total} dice on the table · ones are wild`),
         rolling ? null : h("p", { class: "pgame__turn" }, h("b", {}, nameOf(r.turn)), r.bid ? ": raise, BLUFF or EXACTLY?" : " opens the bidding")),
       h("div", { class: "pgame__log" }, h("span", { class: "pres__h" }, "bids"), historyEl(10) ?? h("p", { class: "muted" }, "…"))));
+}
+function pDraft() {
+  const r = rnd();
+  return pFrame("game",
+    h("div", { class: "pdraft" },
+      h("p", { class: "pres__headline" }, r.hand === 0 ? "Pick your opener" : "Card draft"),
+      h("p", { class: "pgame__meta" }, "Everyone picks on their phone. Far ahead? You draw a curse."),
+      draftStatus({ tv: true })));
 }
 function pReveal() {
   return pFrame("reveal", h("div", { class: "preveal" }, seatsEl({ tv: true }), revealBlock({ tv: true })));
@@ -1017,7 +1123,7 @@ function pFinal() {
 function presentKey(s) {
   const r = s.round;
   const ppl = JSON.stringify(s.players.map((x) => [x.id, x.connected, x.name, x.avatar, x.style, x.dice]));
-  return `P:${s.phase}:${s.gameNo}:${s.roundNo}:${r?.hand ?? 0}:${r?.bids.length ?? 0}:${r?.turn ?? ""}:${ppl}:${JSON.stringify(s.setup)}:${s.hostId}`;
+  return `P:${s.phase}:${s.gameNo}:${s.roundNo}:${r?.hand ?? 0}:${r?.bids.length ?? 0}:${r?.turn ?? ""}:${ppl}:${JSON.stringify(s.setup)}:${s.hostId}:${JSON.stringify(r?.draft ?? null)}:${JSON.stringify(r?.cards ?? null)}`;
 }
 function renderPresent(prev) {
   const key = presentKey(state);
@@ -1028,7 +1134,7 @@ function renderPresent(prev) {
   document.body.classList.add("is-present");
   document.body.classList.toggle("is-present-lobby", state.phase === "lobby");
   tick.total = state.phaseEndsAt ? Math.max(1, state.phaseEndsAt - now()) : 1;
-  const view = { lobby: pLobby, roll: pGame, bid: pGame, reveal: pReveal, roundEnd: pRoundEnd, final: pFinal }[state.phase];
+  const view = { lobby: pLobby, roll: pGame, draft: pDraft, bid: pGame, reveal: pReveal, roundEnd: pRoundEnd, final: pFinal }[state.phase];
   const el = view();
   if (samePhase) el.classList.add("no-anim");
   $app.replaceChildren(el);
@@ -1052,6 +1158,8 @@ function fxOnState(prev, s) {
     }
     if (ph === "roll" && (was !== "roll" || newHand)) Fx.sfx("rattle");
     if (ph === "bid" && was === "roll") Fx.sfx("clack");
+    if (ph === "draft" && was !== "draft") Fx.sfx("select");
+    if (ph === "draft" && r.draft && pr?.draft) for (const [id, x] of Object.entries(r.draft)) if (x.done && !pr.draft[id]?.done) Fx.sfx(x.kind === "curse" ? "lose" : "bid");
     if (ph === "bid" && r.bids.length > (pr?.bids.length ?? 0) && !newHand) Fx.sfx("bid");
     if (ph === "reveal" && was !== "reveal") { Fx.sfx("call"); revealSfx(s); }
     if (ph === "roundEnd" && was !== "roundEnd") { Fx.sfx("impact"); setTimeout(() => Fx.sfx("crown"), 600); }
@@ -1062,6 +1170,7 @@ function fxOnState(prev, s) {
   if (!meP || !r) return;
   if (ph === "roll" && (was !== "roll" || newHand) && r.active.includes(s.me)) Fx.fx("rattle");
   if (ph === "bid" && was === "roll" && r.active.includes(s.me)) Fx.fx("clack");
+  if (ph === "draft" && was !== "draft" && s.mine?.offer) Fx.haptic(s.mine.offer.kind === "curse" ? "call" : "hurry");
   if (ph === "bid" && r.turn === s.me && (pr?.turn !== s.me || was !== "bid")) { Fx.haptic("hurry"); Fx.sfx("select"); }
   if (ph === "reveal" && was !== "reveal") { Fx.haptic("call"); revealSfx(s); }
   if (ph === "roundEnd" && was !== "roundEnd") setTimeout(() => Fx.fx(r.winner === s.me ? "win" : "reveal"), 400);
@@ -1118,6 +1227,7 @@ function keyFor(s) {
   const base = `${s.phase}:${s.gameNo}:${s.roundNo}:${r?.hand ?? 0}`;
   if (s.phase === "lobby") return base + ":" + JSON.stringify(s.players.map((x) => [x.id, x.connected, x.name, x.avatar, x.style])) + JSON.stringify(s.setup) + s.hostId + ":" + (s.screens || 0) + ":" + s.me;
   if (s.phase === "bid") return base + `:${r.bids.length}:${r.turn}:${s.hostId}:` + JSON.stringify(s.players.map((x) => [x.id, x.connected, x.dice]));
+  if (s.phase === "draft") return base + ":" + JSON.stringify(r.draft) + ":" + JSON.stringify(s.mine?.offer ? [s.mine.offer.done, s.mine.offer.chose] : null) + ":" + JSON.stringify(s.mine?.cards?.map((c) => c.iid));
   return base + ":" + s.hostId + ":" + JSON.stringify(s.players.map((x) => [x.id, x.connected, x.dice, x.pts]));
 }
 // Background: Positano at home, the beach table in the lobby, the table out of focus while playing.
@@ -1136,7 +1246,7 @@ function render(prev) {
   screenKey = key;
   document.body.classList.remove("is-home");
   tick.total = state.phaseEndsAt ? Math.max(1, state.phaseEndsAt - now()) : 1;
-  const view = { lobby: renderLobby, roll: renderRoll, bid: renderBid, reveal: renderReveal, roundEnd: renderRoundEnd, final: renderFinal }[state.phase];
+  const view = { lobby: renderLobby, roll: renderRoll, draft: renderDraft, bid: renderBid, reveal: renderReveal, roundEnd: renderRoundEnd, final: renderFinal }[state.phase];
   const el = view();
   if (prevPhase === newPhase) el.classList.add("no-anim");
   $app.replaceChildren(el);

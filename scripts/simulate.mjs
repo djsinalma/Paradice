@@ -59,7 +59,9 @@ try {
   assert.equal(tv.state.myDice, null, "TV has no dice");
   assert.equal(tv.state.round.show, null, "no reveal yet");
   assert.ok(!JSON.stringify(tv.state).includes('"dice":{'), "no dice map leaks");
-  console.log("✓ dice stay secret");
+  assert.equal(host.state.mine, null, "Classic: no cards");
+  assert.equal(tv.state.round.cards, undefined, "Classic: no card markers");
+  console.log("✓ dice stay secret, Classic has no cards");
 
   await host.until(() => host.state.phase === "bid");
   const turnBot = () => bots.find((b) => b.pid === host.state.round.turn);
@@ -162,6 +164,92 @@ try {
   console.log(`✓ ${shows} reveals checked (${exacts} EXACTLY, ${chaosClaims} souls claimed), ${starterChecks} hand openers, ${champChecks} championship bonus/malus`);
   console.log(`✓ final: ${fin.standings.map((id) => fin.players.find((p) => p.id === id).name).join(" > ")}, shot: ${fin.shot.map((id) => fin.players.find((p) => p.id === id).name).join(", ") || "nobody"}`);
   for (const b of [...bots, tv]) b.ws.close();
+
+  // ---- Enhanced: card drafts, curses, hidden dice ----
+  // Half the drafts are curse drafts here, so every curse path gets played.
+  await settings({ cards: { curseCurve: [50, 50, 50, 50, 50, 50, 50, 50, 50], draftSeconds: 5 } });
+  const codeE = await room();
+  const eb = ["Eve", "Fox", "Gus"].map((n) => new Bot(n));
+  for (const b of eb) await b.join(codeE);
+  const etv = new Bot("TV2"); await etv.join(codeE, { present: true });
+  eb[0].send({ t: "setup", cards: true, rounds: 1, mode: "normal" });
+  await eb[0].until(() => eb[0].state.setup.cards === true && eb[0].state.setup.rounds === 1);
+  eb[0].send({ t: "start" });
+  await eb[0].until(() => eb[0].state.phase === "draft");
+  // Opening draft: everyone at 0 advantage gets three distinct cards (or a skipped curse draft, never both).
+  for (const b of eb) {
+    const o = b.state.mine.offer;
+    if (o) { assert.equal(o.cards.length, 3); assert.equal(new Set(o.cards.map((c) => c.id)).size, 3, "three different cards"); }
+  }
+  const withOffer = eb.filter((b) => b.state.mine.offer);
+  assert.ok(withOffer.length, "someone drafts");
+  withOffer[0].send({ t: "pick", card: "nope" }); await withOffer[0].until(() => withOffer[0].errors.some((e) => e.code === "bad_card"));
+  // Privacy: nobody else (and no TV) ever sees what's on offer.
+  const offerIds = (b) => (b.state.mine?.offer?.cards ?? []).map((c) => c.id);
+  assert.equal(etv.state.mine, undefined, "TV gets no private part");
+  for (const b of eb) for (const o of eb) if (o !== b) for (const id of offerIds(o)) if (!offerIds(b).includes(id)) assert.ok(!JSON.stringify(b.state).includes(`"id":"${id}"`), "offers stay private");
+  console.log("✓ Enhanced: opening draft, three distinct cards, offers stay private");
+
+  let drafts = 0, picks = 0, passes = 0, curses = 0, hiddenSeen = 0, glassSeen = 0, revealsE = 0;
+  const leak = [];
+  const seenE = new Set();
+  for (const b of eb) {
+    b.onState = (s) => {
+      // The public part never holds card effects, only category + rarity.
+      for (const list of Object.values(s.round?.cards ?? {})) for (const c of list) if (Object.keys(c).some((k) => k !== "c" && k !== "r")) leak.push(c);
+      if (s.phase === "draft" && s.mine?.offer && !s.mine.offer.done) {
+        const key = `d:${s.round.no}:${s.round.hand}`;
+        if (b.last === key) return; b.last = key;
+        drafts++;
+        const o = s.mine.offer;
+        if (o.kind === "curse") {
+          curses++;
+          b.send({ t: "pass" }); // refused: curses are mandatory
+        }
+        setTimeout(() => {
+          if (o.kind === "power" && Math.random() < 0.25) { passes++; b.send({ t: "pass" }); return; }
+          const card = o.cards[Math.floor(Math.random() * 3)];
+          const same = s.mine.cards.filter((c) => c.category === card.category);
+          const full = same.length >= s.mine.slots[card.category];
+          picks++;
+          b.send({ t: "pick", card: card.id, replace: full ? same[0].iid : null });
+        }, 30);
+        return;
+      }
+      if (s.phase === "bid" && s.mine) {
+        const nulls = s.myDice.filter((d) => d === null).length;
+        assert.equal(nulls, s.mine.hidden, "hidden dice arrive as null");
+        if (nulls) { hiddenSeen++; assert.ok(s.myDice.slice(s.myDice.length - nulls).every((d) => d === null), "hidden dice sit at the end"); }
+      }
+      if (s.phase !== "bid" || s.round.turn !== b.pid) return;
+      const key = `${s.round.no}:${s.round.hand}:${s.round.bids.length}`;
+      if (b.last === key) return; b.last = key;
+      const bid = s.round.bid;
+      setTimeout(() => {
+        if (bid && (Math.random() < 0.45 || bid.q >= s.round.total)) b.send({ t: "bluff" });
+        else b.send({ t: "bid", q: bid ? bid.q + 1 : 1, f: bid ? bid.f : 2 + Math.floor(Math.random() * 5) });
+      }, 20);
+    };
+    b.onState(b.state);
+  }
+  etv.onState = (s) => {
+    const r = s.round;
+    if (!r) return;
+    if (Object.values(r.glass ?? {}).some((g) => g.length)) glassSeen++;
+    if (s.phase === "reveal" && r.show && !seenE.has(`${r.no}:${r.hand}`)) {
+      seenE.add(`${r.no}:${r.hand}`); revealsE++;
+      const count = Object.values(r.show.dice).flat().filter((d) => d === r.show.bid.f || d === 1).length;
+      assert.equal(r.show.count, count, "Enhanced: the count is the real dice");
+      for (const d of Object.values(r.show.dice).flat()) assert.ok(Number.isInteger(d) && d >= 1 && d <= 6, "every die is 1 to 6");
+    }
+  };
+  await eb[0].until(() => eb[0].state.phase === "final", 150000);
+  assert.equal(leak.length, 0, "no card details in the public view");
+  const curseErr = eb.some((b) => b.errors.some((e) => e.code === "mandatory"));
+  if (curses) assert.ok(curseErr, "a curse can't be passed");
+  assert.ok(eb.some((b) => b.errors.some((e) => e.code === "bad_card")), "unknown cards refused");
+  console.log(`✓ Enhanced: ${drafts} drafts (${curses} curse, ${picks} picks, ${passes} passes), ${revealsE} reveals on real dice, hidden dice seen ${hiddenSeen}×, glass hand ${glassSeen}×`);
+  for (const b of [...eb, etv]) b.ws.close();
 
   // ---- time's up: the clock plays for an idle player ----
   await settings({ timers: { turnSeconds: 2 } });

@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 1200" width="1200" height="1200" preserveAspectRatio="xMidYMid slice">
+  <defs>
+    <radialGradient id="felt" cx=".5" cy=".42" r=".75"><stop offset="0" stop-color="#fc048c"/><stop offset=".55" stop-color="#d0037a"/><stop offset="1" stop-color="#7a0248"/></radialGradient>
+    <filter id="grain" x="0" y="0" width="100%" height="100%">
+      <feTurbulence type="fractalNoise" baseFrequency=".85" numOctaves="3" seed="11" result="n"/>
+      <feColorMatrix in="n" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 1.4 -0.55"/>
+    </filter>
+    <filter id="fibre" x="0" y="0" width="100%" height="100%">
+      <feTurbulence type="turbulence" baseFrequency=".02 .9" numOctaves="2" seed="3" result="n"/>
+      <feColorMatrix in="n" type="matrix" values="0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  0 0 0 .6 -.3"/>
+    </filter>
+    <path id="arc" d="M240 820 A420 420 0 0 1 960 820"/>
+    <path id="arc2" d="M330 830 A310 310 0 0 1 870 830"/>
+  </defs>
+  <rect width="1200" height="1200" fill="url(#felt)"/>
+  <rect width="1200" height="1200" filter="url(#grain)" opacity=".9"/>
+  <rect width="1200" height="1200" filter="url(#fibre)" opacity=".05"/>
+  <!-- printed pay lines and the house name, like an old casino layout -->
+  <g fill="none" stroke="#121212" opacity=".2">
+    <path d="M200 860 A440 440 0 0 1 1000 860" stroke-width="3"/>
+    <path d="M280 860 A360 360 0 0 1 920 860" stroke-width="1.5"/>
+  </g>
+  <g font-family="Didot, 'Bodoni 72', Georgia, serif" fill="#121212" opacity=".22" letter-spacing="10" font-size="30" font-weight="700">
+    <text text-anchor="middle"><textPath href="#arc" startOffset="50%">PARADICE · SIN IN PARADISE</textPath></text>
+  </g>
+  <g font-family="Didot, 'Bodoni 72', Georgia, serif" fill="#121212" opacity=".18" letter-spacing="6" font-size="18">
+    <text text-anchor="middle"><textPath href="#arc2" startOffset="50%">ONES ARE WILD · ROLL · BLUFF · SURVIVE</textPath></text>
+  </g>
+</svg>

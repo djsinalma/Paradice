@@ -23,7 +23,7 @@
 <body>
 <main>
   <h1>Paradice · Admin</h1>
-  <p class="muted">Timers and party rules for new games. Running games keep their settings until they restart.</p>
+  <p class="muted">Timers, party rules and card balancing for new games. Running games keep their settings until they restart.</p>
   <div id="login"><label>Admin password <input type="password" id="pw" autocomplete="current-password"></label><p><button id="go">Log in</button></p></div>
   <form id="form" hidden></form>
   <p id="msg" class="muted"></p>
@@ -34,13 +34,26 @@ const LABELS = {
   dice: ["Dice", { start: "Dice per player at the start" }],
   sips: ["Party rules", { out: "Sips when knocked out", worst: "Shots for the worst championship" }],
   game: ["Game", { minPlayers: "Min players", maxPlayers: "Max players (up to 8)", rounds: "Default rounds" }],
+  cards: ["Cards (Enhanced mode)", {
+    permanentSlots: "Permanent power-up slots", consumableSlots: "One-shot power-up slots", curseSlots: "Curse slots",
+    curseHands: "A curse lasts (hands)", curseCooldown: "No new curse for (hands) after one wears off",
+    draftEvery: "Draft after every Nth hand", draftSeconds: "Draft timer (seconds)",
+    curseCurve: "Curse chance in % <small>advantage -1, -0.75 … +1 (9 values)</small>",
+    powerRarity: "Power-up rarity % <small>common/uncommon/rare/epic/legendary; rows at advantage -1; -0.5; 0; +0.5; +1</small>",
+    curseRarity: "Curse rarity % <small>same layout</small>",
+  }],
 };
+// Lists in a text box: "a, b, c" and tables "a/b/c; d/e/f".
+const showList = (v) => Array.isArray(v[0]) ? v.map((r) => r.join("/")).join("; ") : v.join(", ");
+const readList = (t, like) => Array.isArray(like[0]) ? t.split(";").map((r) => r.split("/").map(Number)) : t.split(",").map(Number);
+let current = null;
 let token = sessionStorage.getItem("pd-admin") || "";
 const $ = (id) => document.getElementById(id);
 const api = (path, opts = {}) => fetch(path, { ...opts, headers: { authorization: "Bearer " + token, "content-type": "application/json" } }).then(async (r) => { const j = await r.json(); if (!r.ok) throw new Error(j.error || r.status); return j; });
 async function load() {
   try {
     const { settings } = await api("/api/admin/settings");
+    current = settings;
     sessionStorage.setItem("pd-admin", token);
     $("login").hidden = true; $("form").hidden = false;
     const f = $("form"); f.innerHTML = "";
@@ -49,7 +62,11 @@ async function load() {
       fs.innerHTML = `<legend>${title}</legend>`;
       for (const [k, label] of Object.entries(fields)) {
         const l = document.createElement("label");
-        l.innerHTML = `<span>${label}</span><input type="number" min="0" step="1" name="${g}.${k}" value="${settings[g][k]}">`;
+        const v = settings[g][k];
+        l.innerHTML = Array.isArray(v)
+          ? `<span>${label}</span><input type="text" style="width:100%" name="${g}.${k}">`
+          : `<span>${label}</span><input type="number" min="0" step="1" name="${g}.${k}" value="${v}">`;
+        if (Array.isArray(v)) { l.style.flexDirection = "column"; l.style.alignItems = "stretch"; l.querySelector("input").value = showList(v); }
         fs.append(l);
       }
       f.append(fs);
@@ -62,7 +79,7 @@ $("go").onclick = () => { token = $("pw").value; load(); };
 $("form").onsubmit = async (e) => {
   e.preventDefault();
   const body = {};
-  for (const i of $("form").querySelectorAll("input")) { const [g, k] = i.name.split("."); (body[g] ??= {})[k] = Number(i.value); }
+  for (const i of $("form").querySelectorAll("input")) { const [g, k] = i.name.split("."); (body[g] ??= {})[k] = i.type === "text" ? readList(i.value, current[g][k]) : Number(i.value); }
   try { await api("/api/admin/settings", { method: "PUT", body: JSON.stringify(body) }); $("msg").textContent = "Saved."; load(); } catch (err) { $("msg").textContent = err.message; }
 };
 if (token) load();
