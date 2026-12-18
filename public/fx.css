@@ -108,3 +108,11 @@ body.is-present .fx-unlock { font-size: max(11px, 1.6vmin); padding: 1.6vmin 2.2
 .swipe[data-lean=left]::after { opacity: 1; box-shadow: inset 0 0 0 3px var(--cyan, #00e0ff), 0 0 26px rgba(0, 224, 255, .45); }
 
 @media (prefers-reduced-motion: reduce) { .fx-unlock, .fx-eq i, .fx-bb__txt.is-scroll > span, .fx-bb.is-onair .fx-bb__led { animation: none; } .fx-bb__txt.is-scroll > span { padding-left: 0; } .swipe { transition: none !important; } }
+
+/* Position (Phil 2026-12-18): bottom right on desktop; top right on phones, away from the keyboard.
+   The panel then opens below the boombox. The big screen keeps its own rule above. */
+.fx { left: auto; right: max(12px, env(safe-area-inset-right)); align-items: flex-end; }
+@media (max-width: 760px) {
+  body:not(.is-present) .fx { top: calc(24px + env(safe-area-inset-top)); bottom: auto; flex-direction: column-reverse; }
+  body:not(.is-present) .fx-bb { font-size: .62px; }
+}
