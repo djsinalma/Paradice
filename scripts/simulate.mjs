@@ -47,8 +47,8 @@ try {
   for (const b of bots) await b.join(code);
   const tv = new Bot("TV"); await tv.join(code, { present: true });
   const host = bots[0];
-  host.send({ t: "setup", mode: "chaos", rounds: 3, party: true });
-  await host.until(() => host.state.setup.mode === "chaos" && host.state.setup.rounds === 3);
+  host.send({ t: "setup", mode: "chaos", rounds: 3, party: true, cards: false });
+  await host.until(() => host.state.setup.mode === "chaos" && host.state.setup.rounds === 3 && host.state.setup.cards === false);
   host.send({ t: "start" });
   await host.until(() => host.state.phase === "roll");
   console.log("✓ game started");
@@ -167,13 +167,13 @@ try {
 
   // ---- Enhanced: card drafts, curses, hidden dice ----
   // Half the drafts are curse drafts here, so every curse path gets played.
-  await settings({ cards: { curseCurve: [50, 50, 50, 50, 50, 50, 50, 50, 50], draftSeconds: 5 } });
+  await settings({ cards: { curseCurve: [50, 50, 50, 50, 50, 50, 50, 50, 50], draftSeconds: 5, prepSeconds: 5, powerRarity: [[0, 0, 70, 30, 0], [0, 0, 70, 30, 0], [0, 0, 70, 30, 0], [0, 0, 70, 30, 0], [0, 0, 70, 30, 0]] } });
   const codeE = await room();
   const eb = ["Eve", "Fox", "Gus"].map((n) => new Bot(n));
   for (const b of eb) await b.join(codeE);
   const etv = new Bot("TV2"); await etv.join(codeE, { present: true });
-  eb[0].send({ t: "setup", cards: true, rounds: 1, mode: "normal" });
-  await eb[0].until(() => eb[0].state.setup.cards === true && eb[0].state.setup.rounds === 1);
+  eb[0].send({ t: "setup", cards: true, rounds: 3, mode: "normal" });
+  await eb[0].until(() => eb[0].state.setup.cards === true && eb[0].state.setup.rounds === 3);
   eb[0].send({ t: "start" });
   await eb[0].until(() => eb[0].state.phase === "draft");
   // Opening draft: everyone at 0 advantage gets three distinct cards (or a skipped curse draft, never both).
@@ -190,7 +190,7 @@ try {
   for (const b of eb) for (const o of eb) if (o !== b) for (const id of offerIds(o)) if (!offerIds(b).includes(id)) assert.ok(!JSON.stringify(b.state).includes(`"id":"${id}"`), "offers stay private");
   console.log("✓ Enhanced: opening draft, three distinct cards, offers stay private");
 
-  let drafts = 0, picks = 0, passes = 0, curses = 0, hiddenSeen = 0, glassSeen = 0, revealsE = 0;
+  let drafts = 0, picks = 0, passes = 0, curses = 0, hiddenSeen = 0, glassSeen = 0, revealsE = 0, preps = 0, uses = 0, intels = 0, bonuses = 0, exactHits = 0;
   const leak = [];
   const seenE = new Set();
   for (const b of eb) {
@@ -198,6 +198,7 @@ try {
       // The public part never holds card effects, only category + rarity.
       for (const list of Object.values(s.round?.cards ?? {})) for (const c of list) if (Object.keys(c).some((k) => k !== "c" && k !== "r")) leak.push(c);
       if (s.phase === "draft" && s.mine?.offer && !s.mine.offer.done) {
+        if (s.mine.offer.bonus) { bonuses++; assert.equal(s.mine.offer.kind, "power", "a bonus draft is never a curse"); }
         const key = `d:${s.round.no}:${s.round.hand}`;
         if (b.last === key) return; b.last = key;
         drafts++;
@@ -216,7 +217,29 @@ try {
         }, 30);
         return;
       }
+      // Before the bidding: play one-shot cards, aim info cards, then lock.
+      if (s.phase === "prep" && s.mine?.prep && !s.mine.prep.ready) {
+        const key = `p:${s.round.no}:${s.round.hand}`;
+        if (b.last === key) return; b.last = key;
+        preps++;
+        const opps = s.round.active.filter((id) => id !== b.pid);
+        const visible = s.myDice.map((d, i) => (d == null ? null : i)).filter((i) => i != null);
+        for (const c of s.mine.cards) {
+          const opp = opps[Math.floor(Math.random() * opps.length)];
+          const face = 2 + Math.floor(Math.random() * 5);
+          if (c.category === "consumable") {
+            uses++;
+            const die = visible[Math.floor(Math.random() * visible.length)] ?? 0;
+            b.send({ t: "use", card: c.iid, die, dir: s.myDice[die] >= 6 ? -1 : 1, opp, face });
+          } else if (c.target) b.send({ t: "aim", card: c.iid, opp, face });
+        }
+        setTimeout(() => b.send({ t: "ready" }), 40);
+        return;
+      }
       if (s.phase === "bid" && s.mine) {
+        // Intel and its dice only reach their owner.
+        for (const x of s.mine.intel ?? []) if (x.text && !/^(One die|Your|Counting|Looking)/.test(x.text)) intels++;
+        for (const o of eb) if (o !== b) for (const x of o.state?.mine?.intel ?? []) if (x.who && x.dice) assert.ok(!JSON.stringify(s).includes(JSON.stringify(x.text)), "intel stays on its owner's phone");
         const nulls = s.myDice.filter((d) => d === null).length;
         assert.equal(nulls, s.mine.hidden, "hidden dice arrive as null");
         if (nulls) { hiddenSeen++; assert.ok(s.myDice.slice(s.myDice.length - nulls).every((d) => d === null), "hidden dice sit at the end"); }
@@ -226,7 +249,8 @@ try {
       if (b.last === key) return; b.last = key;
       const bid = s.round.bid;
       setTimeout(() => {
-        if (bid && (Math.random() < 0.45 || bid.q >= s.round.total)) b.send({ t: "bluff" });
+        if (bid && Math.random() < 0.15) b.send({ t: "exactly" });
+        else if (bid && (Math.random() < 0.45 || bid.q >= s.round.total)) b.send({ t: "bluff" });
         else b.send({ t: "bid", q: bid ? bid.q + 1 : 1, f: bid ? bid.f : 2 + Math.floor(Math.random() * 5) });
       }, 20);
     };
@@ -241,13 +265,16 @@ try {
       const count = Object.values(r.show.dice).flat().filter((d) => d === r.show.bid.f || d === 1).length;
       assert.equal(r.show.count, count, "Enhanced: the count is the real dice");
       for (const d of Object.values(r.show.dice).flat()) assert.ok(Number.isInteger(d) && d >= 1 && d <= 6, "every die is 1 to 6");
+      if (r.show.kind === "exactly" && r.show.correct) { exactHits++; assert.ok(r.show.bonus >= 1, "a hit EXACTLY shows its bonus rarity"); }
+      assert.ok(!JSON.stringify(s).includes('"intel"'), "no intel on the big screen");
     }
   };
-  await eb[0].until(() => eb[0].state.phase === "final", 150000);
+  await eb[0].until(() => eb[0].state.phase === "final", 300000);
   assert.equal(leak.length, 0, "no card details in the public view");
   const curseErr = eb.some((b) => b.errors.some((e) => e.code === "mandatory"));
   if (curses) assert.ok(curseErr, "a curse can't be passed");
   assert.ok(eb.some((b) => b.errors.some((e) => e.code === "bad_card")), "unknown cards refused");
+  console.log(`✓ Enhanced B: ${preps} card windows, ${uses} one-shots played, ${intels} intel results, ${exactHits} EXACTLY hits, ${bonuses} bonus drafts`);
   console.log(`✓ Enhanced: ${drafts} drafts (${curses} curse, ${picks} picks, ${passes} passes), ${revealsE} reveals on real dice, hidden dice seen ${hiddenSeen}×, glass hand ${glassSeen}×`);
   for (const b of [...eb, etv]) b.ws.close();
 
@@ -256,7 +283,7 @@ try {
   const code2 = await room();
   const a = new Bot("Idle1"), b2 = new Bot("Idle2");
   await a.join(code2); await b2.join(code2);
-  a.send({ t: "setup", rounds: 1, mode: "normal" });
+  a.send({ t: "setup", rounds: 1, mode: "normal", cards: false });
   a.send({ t: "start" });
   await a.until(() => a.state.phase === "bid");
   await a.until(() => a.state.round.bid?.auto, 8000);

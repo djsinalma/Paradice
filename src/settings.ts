@@ -19,6 +19,9 @@ export interface CardSettings {
   curseCooldown: number; // hands without a new curse after one wears off
   draftEvery: number; // a draft after every Nth hand
   draftSeconds: number;
+  prepSeconds: number; // after the roll: time to play a one-use card or aim an info card
+  exactlyBonus: number[]; // EXACTLY bonus draft: % odds thresholds for uncommon, rare, epic (below the last = legendary)
+  families: number[]; // card families on (1) or off (0), in the order of FAMILIES in cards.ts
   curseCurve: number[]; // % chance that a draft is a curse draft, at -1, -0.75 ... +1
   powerRarity: number[][]; // % common..legendary at -1, -0.5, 0, +0.5, +1
   curseRarity: number[][];
@@ -30,7 +33,9 @@ export const DEFAULT_SETTINGS: Settings = {
   sips: { out: 1, worst: 1 },
   game: { minPlayers: 2, maxPlayers: 8, rounds: 3 },
   cards: {
-    permanentSlots: 2, consumableSlots: 1, curseSlots: 1, curseHands: 2, curseCooldown: 2, draftEvery: 1, draftSeconds: 20,
+    permanentSlots: 2, consumableSlots: 1, curseSlots: 1, curseHands: 2, curseCooldown: 2, draftEvery: 1, draftSeconds: 20, prepSeconds: 12,
+    exactlyBonus: [30, 15, 5],
+    families: Array(24).fill(1),
     curseCurve: [0, 1, 2, 4, 8, 15, 30, 55, 90],
     powerRarity: [[5, 10, 25, 30, 30], [25, 25, 30, 15, 5], [58, 25, 12, 4, 1], [80, 15, 4, 0.8, 0.2], [92, 7, 0.8, 0.15, 0.05]],
     curseRarity: [[95, 5, 0, 0, 0], [82, 14, 4, 0, 0], [65, 23, 9, 2.5, 0.5], [35, 30, 20, 12, 3], [3, 7, 20, 30, 40]],
@@ -65,8 +70,10 @@ export class Config extends DurableObject<Env> {
       next.dice.start = Math.max(1, Math.min(8, Math.round(next.dice.start)));
       for (const k of Object.keys(next.timers) as (keyof Settings["timers"])[]) next.timers[k] = Math.max(1, Math.min(600, next.timers[k]));
       const c = next.cards;
-      for (const k of ["permanentSlots", "consumableSlots", "curseSlots", "curseHands", "curseCooldown", "draftEvery", "draftSeconds"] as const)
-        c[k] = Math.max(k === "draftEvery" || k === "draftSeconds" || k === "curseHands" ? 1 : 0, Math.min(k === "draftSeconds" ? 120 : 10, Math.round(c[k])));
+      for (const k of ["permanentSlots", "consumableSlots", "curseSlots", "curseHands", "curseCooldown", "draftEvery", "draftSeconds", "prepSeconds"] as const)
+        c[k] = Math.max(k === "draftEvery" || k === "draftSeconds" || k === "prepSeconds" || k === "curseHands" ? 1 : 0, Math.min(k === "draftSeconds" || k === "prepSeconds" ? 120 : 10, Math.round(c[k])));
+      c.families = c.families.map((v) => (v > 0 ? 1 : 0));
+      c.exactlyBonus = c.exactlyBonus.map((v) => Math.max(0, Math.min(100, v)));
       c.curseCurve = c.curseCurve.map((v) => Math.max(0, Math.min(100, v)));
       c.powerRarity = c.powerRarity.map((row) => row.map((v) => Math.max(0, v)));
       c.curseRarity = c.curseRarity.map((row) => row.map((v) => Math.max(0, v)));

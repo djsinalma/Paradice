@@ -15,9 +15,9 @@ import type { Settings } from "./settings";
 import type { Env } from "./worker";
 import { AVATARS, AVATAR_IDS } from "./avatars";
 import { BUILD } from "./build";
-import { CARD, advantage, cardView, defView, draftFor, rollWith, type CardInst, type Offer } from "./cards";
+import { CARD, advantage, bannedFaces, bonusRarity, cardView, defView, draftFor, exactOdds, rerollOne, rollWith, type CardInst, type Offer } from "./cards";
 
-type Phase = "lobby" | "roll" | "draft" | "bid" | "reveal" | "roundEnd" | "final";
+type Phase = "lobby" | "roll" | "prep" | "draft" | "bid" | "reveal" | "roundEnd" | "final";
 type Mode = "normal" | "chaos";
 
 interface Player {
@@ -52,7 +52,12 @@ interface Showdown {
   claimedBy: string | null; // Pure Chaos: took the eliminated player's last die
   dice: Record<string, number[]>; // everyone's dice at the call
   auto?: boolean; // the clock made the call
+  ghosts?: Record<string, { idx: number; shown: number }>; // Ghost Die: what its owner thought it showed
+  bonus?: number | null; // Enhanced: a hit EXACTLY earns a bonus draft of at least this rarity
 }
+
+// What an info card told its owner this hand. Private.
+interface Intel { card: string; name: string; text: string; who?: string; dice?: number[] }
 
 interface Round {
   no: number;
@@ -77,6 +82,12 @@ interface Round {
   offers?: Record<string, Offer & { done: boolean; chose: string | null }>; // the current draft
   hidden?: Record<string, number[]>; // dice (indexes) their owner can't see this hand
   glass?: Record<string, number[]>; // dice (indexes) on show for everyone this hand
+  ghost?: Record<string, { idx: number; shown: number }>; // Ghost Die: the face its owner sees
+  intel?: Record<string, Intel[]>; // info card results this hand
+  prep?: string[]; // players with something to play before the bidding
+  ready?: Record<string, boolean>;
+  bonus?: { pid: string; rarity: number } | null; // EXACTLY bonus draft still to come
+  draftKind?: "normal" | "bonus";
 }
 
 interface RoomState {
@@ -105,7 +116,13 @@ interface RoomState {
 
 const IDLE_TTL_MS = 3 * 60 * 60 * 1000;
 const FACES = [2, 3, 4, 5, 6];
-const STYLES = 8; // dice looks: every player at the table gets their own
+const STYLES = 8;
+const FACE_ONE: Record<number, string> = { 1: "joker", 2: "two", 3: "three", 4: "four", 5: "five", 6: "six" };
+const FACE_MANY: Record<number, string> = { 1: "jokers", 2: "twos", 3: "threes", 4: "fours", 5: "fives", 6: "sixes" };
+const USED: Record<string, string> = {
+  second: "One die rolled again.", fresh: "Your whole hand rolled again.", manip: "One die nudged.",
+  clean: "Your curse is lifted.", census: "Counting when the dice lock…", oracle: "Looking when the dice lock…",
+}; // dice looks: every player at the table gets their own
 
 function clean(v: unknown, max: number): string {
   return String(v ?? "").replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim().slice(0, max);
@@ -259,6 +276,12 @@ export class Room extends DurableObject<Env> {
         return this.onPick(ws, pid, String(msg.card ?? ""), msg.replace ? String(msg.replace) : null);
       case "pass":
         return this.onPick(ws, pid, null, null);
+      case "use":
+        return this.onUse(ws, pid, msg);
+      case "aim":
+        return this.onAim(ws, pid, msg);
+      case "ready":
+        return this.onReady(pid);
       case "bid":
         return this.onBid(ws, pid, Number(msg.q), Number(msg.f));
       case "bluff":
@@ -306,6 +329,7 @@ export class Room extends DurableObject<Env> {
     if (s.hostId === pid) s.hostId = this.connectedIds()[0] ?? s.hostId;
     // Gone on their own turn: the clock gets short, then it plays for them.
     if (s.phase === "bid" && s.round?.turn === pid && s.phaseEndsAt) s.phaseEndsAt = Math.min(s.phaseEndsAt, Date.now() + 10000);
+    if (s.phase === "prep" && s.round && !this.prepWaiting(s.round)) return this.lockDice();
     await this.commit();
   }
 
@@ -442,13 +466,14 @@ export class Room extends DurableObject<Env> {
     const s = this.state!;
     const r = s.round!;
     r.hand += 1;
-    r.hidden = {}; r.glass = {}; r.offers = undefined;
+    r.hidden = {}; r.glass = {}; r.ghost = {}; r.intel = {}; r.prep = []; r.ready = {}; r.offers = undefined;
     for (const id of this.active(r)) {
       if (!s.enhanced) { r.dice[id] = roll(r.dice[id].length); continue; }
       const out = rollWith(r.dice[id].length, r.inv?.[id] ?? [], rand);
       r.dice[id] = out.dice;
       if (out.hiddenIdx.length) r.hidden[id] = out.hiddenIdx;
       if (out.glass.length) r.glass[id] = out.glass;
+      if (out.ghost) r.ghost[id] = out.ghost;
     }
     r.bid = null; r.bids = []; r.show = null;
     r.turn = this.active(r).includes(r.starter) ? r.starter : this.nextActive(r, r.starter);
@@ -479,6 +504,7 @@ export class Room extends DurableObject<Env> {
     const st = s.settings!;
     const act = this.active(r);
     r.offers = {};
+    r.draftKind = "normal";
     for (const id of act) {
       const opp = act.filter((o) => o !== id).map((o) => r.dice[o].length);
       const adv = advantage(r.dice[id].length, opp, st.dice.start);
@@ -541,6 +567,7 @@ export class Room extends DurableObject<Env> {
         if (!this.giveCard(id, card, null)) o.chose = card;
       }
     }
+    if (r.draftKind === "bonus") { r.draftKind = "normal"; return this.afterBonus(); }
     return this.nextHand();
   }
 
@@ -549,9 +576,226 @@ export class Room extends DurableObject<Env> {
     const s = this.state!;
     const r = s.round;
     if (!r || !r.dice[pid]) return null;
+    const live = s.phase === "roll" || s.phase === "prep" || s.phase === "bid";
+    if (!live) return r.dice[pid];
     const hid = r.hidden?.[pid] ?? [];
-    if (!hid.length || !(s.phase === "roll" || s.phase === "bid")) return r.dice[pid];
-    return [...r.dice[pid].filter((_, i) => !hid.includes(i)), ...hid.map(() => null)];
+    const g = r.ghost?.[pid];
+    const seen = r.dice[pid].map((v, i) => (g && g.idx === i ? g.shown : v));
+    return [...seen.filter((_, i) => !hid.includes(i)), ...hid.map(() => null)];
+  }
+
+  // Visible position (as the phone shows it) -> real die index.
+  realIdx(pid: string, v: number): number | null {
+    const r = this.state!.round!;
+    const hid = r.hidden?.[pid] ?? [];
+    const order = r.dice[pid].map((_, i) => i).filter((i) => !hid.includes(i));
+    return Number.isInteger(v) && v >= 0 && v < order.length ? order[v] : null;
+  }
+
+  // ---- Before the bidding (Enhanced): one-shot cards and info cards ----------------
+  // Anyone holding a one-shot card, or an info card that needs aiming, gets a short window. Everyone else waits.
+  async startPrep() {
+    const s = this.state!;
+    const r = s.round!;
+    r.prep = this.active(r).filter((id) => (r.inv?.[id] ?? []).some((c) => {
+      const d = CARD[c.def];
+      return d && (d.category === "consumable" || (d.info && d.target));
+    }));
+    r.ready = {};
+    if (!r.prep.length || !this.prepWaiting(r)) return this.lockDice();
+    this.setPhase("prep", s.settings!.cards.prepSeconds);
+    await this.commit();
+  }
+
+  prepWaiting(r: Round): boolean {
+    return (r.prep ?? []).some((id) => !r.ready?.[id] && this.state!.players[id]?.connected && this.active(r).includes(id));
+  }
+
+  async onReady(pid: string) {
+    const s = this.state!;
+    const r = s.round;
+    if (s.phase !== "prep" || !r) return;
+    r.ready![pid] = true;
+    if (!this.prepWaiting(r)) return this.lockDice();
+    await this.commit();
+  }
+
+  // Aim an info card that works every hand (Spy, Sixth Sense, Radar). Kept for later hands.
+  async onAim(ws: WebSocket, pid: string, msg: any) {
+    const s = this.state!;
+    const r = s.round;
+    if (!r || !(s.phase === "prep" || s.phase === "roll" || s.phase === "draft")) return this.sendError(ws, "closed", "Aim before the bidding starts.");
+    const inst = (r.inv?.[pid] ?? []).find((c) => c.iid === String(msg.card));
+    const d = inst && CARD[inst.def];
+    if (!inst || !d?.target) return this.sendError(ws, "bad_card", "That card can't be aimed.");
+    if (d.target.opp && msg.opp != null) {
+      if (!this.active(r).includes(String(msg.opp)) || msg.opp === pid) return this.sendError(ws, "bad_target", "Pick an opponent who's still in.");
+      inst.opp = String(msg.opp);
+    }
+    if (d.target.face && msg.face != null) {
+      if (!FACES.includes(Number(msg.face))) return this.sendError(ws, "bad_target", "Pick a face from 2 to 6.");
+      inst.face = Number(msg.face);
+    }
+    await this.commit();
+  }
+
+  // Play a one-shot card. Dice can only change here, before the bidding: bids rest on a fixed set of dice.
+  async onUse(ws: WebSocket, pid: string, msg: any) {
+    const s = this.state!;
+    const r = s.round;
+    if (s.phase !== "prep" || !r || !this.active(r).includes(pid)) return this.sendError(ws, "closed", "One-shot cards are played after the roll, before the bidding.");
+    const inv = r.inv?.[pid] ?? [];
+    const inst = inv.find((c) => c.iid === String(msg.card));
+    const d = inst && CARD[inst.def];
+    if (!inst || !d || d.category !== "consumable") return this.sendError(ws, "bad_card", "You don't hold that card.");
+    const dice = r.dice[pid];
+    const pickDie = () => {
+      const i = this.realIdx(pid, Number(msg.die));
+      if (i == null) this.sendError(ws, "bad_die", "Tap one of your dice you can see.");
+      return i;
+    };
+    const touched = (i: number) => { if (r.ghost?.[pid]?.idx === i) delete r.ghost[pid]; };
+    switch (d.family) {
+      case "second": {
+        const i = pickDie(); if (i == null) return;
+        dice[i] = rerollOne(dice, i, inv, rand); touched(i);
+        break;
+      }
+      case "fresh": {
+        const out = rollWith(dice.length, inv, rand);
+        r.dice[pid] = out.dice;
+        r.hidden![pid] = out.hiddenIdx; r.glass![pid] = out.glass;
+        if (out.ghost) r.ghost![pid] = out.ghost; else delete r.ghost?.[pid];
+        break;
+      }
+      case "manip": {
+        const i = pickDie(); if (i == null) return;
+        const dir = Number(msg.dir) === -1 ? -1 : 1;
+        const shown = r.ghost?.[pid]?.idx === i ? r.ghost[pid].shown : dice[i];
+        const v = shown + dir;
+        if (v < 1 || v > 6) return this.sendError(ws, "bad_die", dir > 0 ? "A six can't go up." : "A joker can't go down.");
+        if (bannedFaces(inv).has(v)) return this.sendError(ws, "bad_die", "Your cards don't allow that face.");
+        dice[i] = v; touched(i);
+        break;
+      }
+      case "clean": {
+        const curse = inv.find((c) => CARD[c.def]?.category === "curse");
+        if (!curse) return this.sendError(ws, "no_curse", "No curse on you to lift.");
+        r.inv![pid] = inv.filter((c) => c !== curse);
+        delete r.hidden?.[pid]; delete r.glass?.[pid]; delete r.ghost?.[pid];
+        r.cooldown![pid] = s.settings!.cards.curseCooldown;
+        break;
+      }
+      case "census": {
+        const f = Number(msg.face);
+        if (!FACES.includes(f)) return this.sendError(ws, "bad_target", "Pick a face from 2 to 6.");
+        inst.face = f;
+        break; // counted when the dice lock
+      }
+      case "oracle": {
+        const o = String(msg.opp ?? "");
+        if (!this.active(r).includes(o) || o === pid) return this.sendError(ws, "bad_target", "Pick an opponent who's still in.");
+        if ((r.dice[o]?.length ?? 0) < 2) return this.sendError(ws, "bad_target", "Not on a player down to one die. That would decide the duel.");
+        inst.opp = o;
+        break; // read when the dice lock
+      }
+      default: return this.sendError(ws, "bad_card", "That card isn't played like this.");
+    }
+    // One-shot: gone once played. Census and Oracle are read at the lock, so they wait there as "played".
+    if (d.family === "census" || d.family === "oracle") (inst as any).played = true;
+    else r.inv![pid] = (r.inv![pid] ?? []).filter((c) => c !== inst);
+    (r.intel![pid] ??= []).push({ card: d.id, name: d.name, text: USED[d.family] ?? "Played." });
+    await this.commit();
+  }
+
+  // Dice are final now. Info cards read the real dice, then the bidding starts.
+  async lockDice() {
+    const s = this.state!;
+    const r = s.round!;
+    const act = this.active(r);
+    const name = (id: string) => s.players[id]?.name ?? "?";
+    for (const pid of act) {
+      const inv = r.inv?.[pid] ?? [];
+      const opps = act.filter((o) => o !== pid);
+      if (!opps.length) continue;
+      const out = (r.intel![pid] ??= []);
+      const word = (f: number, n = 2) => (n === 1 ? FACE_ONE[f] : FACE_MANY[f]);
+      for (const inst of [...inv]) {
+        const d = CARD[inst.def];
+        if (!d?.info) continue;
+        if (d.category === "consumable" && !(inst as any).played) continue;
+        const anyOpp = (min = 1) => {
+          const ok = opps.filter((o) => r.dice[o].length >= min);
+          if (inst.opp && ok.includes(inst.opp)) return inst.opp;
+          return ok.length ? ok[rand(ok.length)] : null;
+        };
+        const face = inst.face && FACES.includes(inst.face) ? inst.face : FACES[rand(FACES.length)];
+        switch (d.family) {
+          case "halftruth": {
+            const o = opps[rand(opps.length)];
+            const v = r.dice[o][rand(r.dice[o].length)];
+            out.push({ card: d.id, name: d.name, who: o, text: `One of ${name(o)}'s dice is ${v % 2 ? "odd" : "even"}.` });
+            break;
+          }
+          case "spy": {
+            const o = anyOpp(2);
+            if (!o) { out.push({ card: d.id, name: d.name, text: "Everyone's down to one die. Your spy lies low." }); break; }
+            const v = r.dice[o][rand(r.dice[o].length)];
+            out.push({ card: d.id, name: d.name, who: o, dice: [v], text: `${name(o)} has a ${FACE_ONE[v]}.` });
+            break;
+          }
+          case "sixth": {
+            const o = anyOpp(1)!;
+            const yes = r.dice[o].includes(face);
+            out.push({ card: d.id, name: d.name, who: o, text: `${name(o)} ${yes ? "has" : "has no"} ${yes ? `at least one ${FACE_ONE[face]}` : word(face)} (jokers not counted).` });
+            break;
+          }
+          case "radar": {
+            const yes = opps.some((o) => r.dice[o].includes(face));
+            out.push({ card: d.id, name: d.name, text: yes ? `${word(face)[0].toUpperCase()}${word(face).slice(1)} are out there (jokers not counted).` : `No opponent rolled a ${FACE_ONE[face]} (jokers not counted).` });
+            break;
+          }
+          case "census": {
+            const n = act.reduce((a, id) => a + r.dice[id].filter((v) => v === face).length, 0);
+            out.push({ card: d.id, name: d.name, text: `Exactly ${n} ${word(face, n)} on the table, yours included (jokers not counted).` });
+            r.inv![pid] = (r.inv![pid] ?? []).filter((c) => c !== inst);
+            break;
+          }
+          case "oracle": {
+            const o = inst.opp && opps.includes(inst.opp) && r.dice[inst.opp].length >= 2 ? inst.opp : null;
+            if (o) out.push({ card: d.id, name: d.name, who: o, dice: [...r.dice[o]].sort((a, b) => a - b), text: `${name(o)}'s whole hand.` });
+            r.inv![pid] = (r.inv![pid] ?? []).filter((c) => c !== inst);
+            break;
+          }
+        }
+      }
+    }
+    this.turnTimer();
+    await this.commit();
+  }
+
+  // The EXACTLY bonus comes first, on its own, then the normal draft.
+  async startBonusDraft() {
+    const s = this.state!;
+    const r = s.round!;
+    const st = s.settings!;
+    const b = r.bonus!;
+    r.bonus = null;
+    const act = this.active(r);
+    const opp = act.filter((o) => o !== b.pid).map((o) => r.dice[o].length);
+    const offer = draftFor(advantage(r.dice[b.pid].length, opp, st.dice.start), r.inv![b.pid] ?? [], 0, st.cards, rand, b.rarity);
+    if (!offer) return this.afterBonus();
+    r.offers = { [b.pid]: { ...offer, done: false, chose: null, bonus: true } as any };
+    r.draftKind = "bonus";
+    this.setPhase("draft", st.cards.draftSeconds);
+    await this.commit();
+  }
+
+  afterBonus() {
+    const s = this.state!;
+    const r = s.round!;
+    r.bonus = null;
+    return r.hand % Math.max(1, s.settings!.cards.draftEvery) === 0 ? this.startDraft() : this.nextHand();
   }
 
   turnTimer() {
@@ -602,6 +846,13 @@ export class Room extends DurableObject<Env> {
       if (show.correct) show.gainer = pid; else show.loser = pid;
       other = bid.pid;
     }
+    if (show.gainer && s.enhanced) {
+      // The odds before the call, from public info only: N dice on the table, k in the bid.
+      const rarity = bonusRarity(exactOdds(this.totalDice(r), bid.q), st.cards.exactlyBonus);
+      show.bonus = rarity;
+      r.bonus = { pid, rarity };
+    }
+    if (r.ghost && Object.keys(r.ghost).length) show.ghosts = { ...r.ghost };
     if (show.gainer) {
       r.dice[pid].push(1); // no cap: EXACTLY can grow your stack without limit
       r.starter = pid;
@@ -723,14 +974,16 @@ export class Room extends DurableObject<Env> {
   async advance() {
     const s = this.state!;
     const r = s.round;
-    if (s.phase === "roll") { this.turnTimer(); return this.commit(); }
+    if (s.phase === "roll") return s.enhanced ? this.startPrep() : (this.turnTimer(), this.commit());
+    if (s.phase === "prep" && r) return this.lockDice();
     if (s.phase === "bid" && r) return this.autoPlay();
     if (s.phase === "draft" && r) return this.endDraft();
     if (s.phase === "reveal" && r) {
       if (this.active(r).length <= 1) return this.endRound();
       if (!s.enhanced) return this.nextHand();
       this.tickCards(r);
-      return r.hand % Math.max(1, s.settings!.cards.draftEvery) === 0 ? this.startDraft() : this.nextHand();
+      if (r.bonus && this.active(r).includes(r.bonus.pid)) return this.startBonusDraft();
+      return this.afterBonus();
     }
     if (s.phase === "roundEnd") return this.nextRound();
   }
@@ -763,13 +1016,26 @@ export class Room extends DurableObject<Env> {
     const r = s.round;
     if (!r || !s.enhanced) return null;
     const o = r.offers?.[pid];
+    const live = s.phase === "roll" || s.phase === "prep" || s.phase === "bid";
+    const g = r.ghost?.[pid];
     return {
       cards: (r.inv?.[pid] ?? []).map(cardView).filter(Boolean),
-      offer: s.phase === "draft" && o ? { kind: o.kind, mandatory: o.mandatory, rarity: o.rarity, done: o.done, chose: o.chose, cards: o.cards.map(defView) } : null,
-      hidden: s.phase === "roll" || s.phase === "bid" ? r.hidden?.[pid]?.length ?? 0 : 0,
+      offer: s.phase === "draft" && o ? { kind: o.kind, mandatory: o.mandatory, rarity: o.rarity, done: o.done, chose: o.chose, bonus: !!(o as any).bonus, cards: o.cards.map(defView) } : null,
+      hidden: live ? r.hidden?.[pid]?.length ?? 0 : 0,
+      ghost: live && g ? this.visibleIdx(pid, g.idx) : null, // which of my dice (as shown) may be a ghost
+      intel: live ? r.intel?.[pid] ?? [] : [],
+      prep: s.phase === "prep" && (r.prep ?? []).includes(pid) ? { ready: !!r.ready?.[pid] } : null,
+      banned: [...bannedFaces(r.inv?.[pid] ?? [])],
+      exactlyBonus: s.settings!.cards.exactlyBonus,
       cooldown: r.cooldown?.[pid] ?? 0,
       slots: { permanent: s.settings!.cards.permanentSlots, consumable: s.settings!.cards.consumableSlots, curse: s.settings!.cards.curseSlots },
     };
+  }
+
+  visibleIdx(pid: string, real: number): number | null {
+    const hid = this.state!.round!.hidden?.[pid] ?? [];
+    if (hid.includes(real)) return null;
+    return real - hid.filter((i) => i < real).length;
   }
 
   view() {
@@ -811,10 +1077,11 @@ export class Room extends DurableObject<Env> {
         // Public: how many cards each player holds, of which kind and rarity, never what they do.
         out.round.cards = Object.fromEntries(r.seats.map((id) => [id, (r.inv?.[id] ?? []).map((c) => ({ c: CARD[c.def]?.category, r: CARD[c.def]?.rarity }))]));
         out.round.draft = s.phase === "draft" && r.offers
-          ? Object.fromEntries(Object.entries(r.offers).map(([id, o]) => [id, { kind: o.kind, done: o.done, took: o.chose ? CARD[o.chose]?.rarity ?? null : null }]))
+          ? Object.fromEntries(Object.entries(r.offers).map(([id, o]) => [id, { kind: o.kind, done: o.done, bonus: !!(o as any).bonus, took: o.chose ? CARD[o.chose]?.rarity ?? null : null }]))
           : null;
         // Glass Hand: that die is on show for everyone while the hand is played.
-        const live = s.phase === "roll" || s.phase === "bid";
+        out.round.prep = s.phase === "prep" ? Object.fromEntries((r.prep ?? []).map((id) => [id, !!r.ready?.[id]])) : null;
+        const live = s.phase === "roll" || s.phase === "prep" || s.phase === "bid";
         out.round.glass = live ? Object.fromEntries(Object.entries(r.glass ?? {}).map(([id, idx]) => [id, idx.map((i) => r.dice[id]?.[i]).filter((v) => v != null)])) : {};
       }
     }

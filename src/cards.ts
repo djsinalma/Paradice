@@ -19,6 +19,9 @@ export interface CardDef {
   rarity: number; // 0 common .. 4 legendary
   icon: string;
   params: { face?: number; from?: number; to?: number; boost?: number; hands?: number };
+  // What the owner chooses before bidding: an opponent, a face, one of their own dice (+/- for Manipulation).
+  target?: { opp?: boolean; face?: boolean; die?: boolean; dir?: boolean };
+  info?: boolean; // tells you something, changes no dice
 }
 
 // One card someone holds. The definition stays shared; the instance tracks what is personal to it.
@@ -27,6 +30,8 @@ export interface CardInst {
   def: string;
   hands?: number; // curses: hands left
   extra?: number; // False Prophet: the ordinary face it bans, drawn when the curse lands
+  opp?: string; // info cards: last opponent picked (kept from hand to hand)
+  face?: number; // info cards: last face picked
 }
 
 const WORD: Record<number, [string, string]> = { 1: ["Joker", "jokers"], 2: ["Two", "twos"], 3: ["Three", "threes"], 4: ["Four", "fours"], 5: ["Five", "fives"], 6: ["Six", "sixes"] };
@@ -64,6 +69,36 @@ function buildDeck(): CardDef[] {
     id: `extinct-${face}`, family: "extinct", category: "permanent", rarity: face <= 3 ? 1 : 0, icon: "🚫",
     name: `No More ${WORD[face][1][0].toUpperCase()}${WORD[face][1].slice(1)}`, desc: `You never roll ${WORD[face][1]}. The other faces come up more.`, params: { face },
   });
+  // Correlations: shape the whole hand, not single faces.
+  deck.push(
+    { id: "twins", family: "twins", category: "permanent", rarity: 1, icon: "👯", name: "Twins", desc: "Two of your dice always show the same face. Needs 2 dice.", params: {} },
+    { id: "mono", family: "mono", category: "permanent", rarity: 1, icon: "💍", name: "Monogamist", desc: "Your dice never repeat a face. Off when you hold more dice than faces.", params: {} },
+  );
+  // King of X: one die always rolls X. Off when you're down to one die, so the endgame stays a gamble.
+  const KING: Record<number, number> = { 2: 0, 3: 0, 4: 1, 5: 1, 6: 2, 1: 3 };
+  for (const [f, rarity] of Object.entries(KING)) {
+    const face = Number(f);
+    deck.push({
+      id: `king-${face}`, family: "king", category: "permanent", rarity, icon: "👑",
+      name: `King of ${WORD[face][1][0].toUpperCase()}${WORD[face][1].slice(1)}`, desc: `One of your dice always rolls a ${WORD[face][0].toLowerCase()}. Off at one die.`, params: { face },
+    });
+  }
+  // Information: tells you something every hand, changes nothing. Results stay on your phone.
+  deck.push(
+    { id: "halftruth", family: "halftruth", category: "permanent", rarity: 1, icon: "🌗", info: true, name: "Half Truth", desc: "Every hand: is one random opposing die odd or even?", params: {} },
+    { id: "spy", family: "spy", category: "permanent", rarity: 2, icon: "🕵️", info: true, target: { opp: true }, name: "Spy", desc: "Every hand: see one random die of the opponent you pick (2+ dice).", params: {} },
+    { id: "sixth", family: "sixth", category: "permanent", rarity: 2, icon: "🔮", info: true, target: { opp: true, face: true }, name: "Sixth Sense", desc: "Every hand: pick an opponent and a face. Do they have at least one?", params: {} },
+    { id: "radar", family: "radar", category: "permanent", rarity: 2, icon: "📡", info: true, target: { face: true }, name: "Radar", desc: "Every hand: pick a face. Does any opponent have one?", params: {} },
+  );
+  // Consumables: one use, after the roll and before the bidding. Dice are locked once bidding starts.
+  deck.push(
+    { id: "second", family: "second", category: "consumable", rarity: 0, icon: "🎲", target: { die: true }, name: "Second Chance", desc: "Once: reroll one of your dice.", params: {} },
+    { id: "fresh", family: "fresh", category: "consumable", rarity: 1, icon: "🌅", name: "Fresh Start", desc: "Once: reroll your whole hand.", params: {} },
+    { id: "manip", family: "manip", category: "consumable", rarity: 2, icon: "🪄", target: { die: true, dir: true }, name: "Manipulation", desc: "Once: turn one die up or down by one. No wrapping past 1 or 6.", params: {} },
+    { id: "clean", family: "clean", category: "consumable", rarity: 2, icon: "🕊️", name: "Clean Slate", desc: "Once: lift the curse on you.", params: {} },
+    { id: "census", family: "census", category: "consumable", rarity: 3, icon: "📜", info: true, target: { face: true }, name: "Census", desc: "Once: the exact count of one face on the whole table (jokers not counted).", params: {} },
+    { id: "oracle", family: "oracle", category: "consumable", rarity: 4, icon: "👁️", info: true, target: { opp: true }, name: "Oracle", desc: "Once: see an opponent's whole hand (2+ dice).", params: {} },
+  );
   // ---- Curses ----
   // Tunnel Vision: one face comes up far too often. Low faces hurt most.
   const TUNNEL: Record<number, number> = { 6: 0, 5: 0, 4: 1, 3: 2, 2: 3 };
@@ -80,16 +115,20 @@ function buildDeck(): CardDef[] {
     { id: "godless", family: "godless", category: "curse", rarity: 1, icon: "⛪", name: "Godless", desc: "You can't roll jokers. Every other face comes up 20% of the time.", params: { face: 1 } },
     { id: "blindfaith", family: "blind", category: "curse", rarity: 2, icon: "🕶️", name: "Blind Faith", desc: "Half your dice (rounded down) are hidden from you.", params: {} },
     { id: "prophet", family: "prophet", category: "curse", rarity: 3, icon: "📜", name: "False Prophet", desc: "No jokers, and one more face is banned. Four faces left.", params: { face: 1 } },
+    { id: "broken", family: "broken", category: "curse", rarity: 0, icon: "💔", name: "Broken Pair", desc: "Your dice can never all show the same face.", params: {} },
+    { id: "ghost", family: "ghost", category: "curse", rarity: 2, icon: "👻", name: "Ghost Die", desc: "One of your dice may have secretly changed. You see the old face.", params: {} },
     { id: "hive", family: "hive", category: "curse", rarity: 4, icon: "🐝", name: "Hive Mind", desc: "All your dice show the same face. Feast or famine.", params: { hands: 1 } },
   );
   return deck;
 }
 
 export const DECK = buildDeck();
+// Admin switches families on and off (1 = in the deck, 0 = out), in this order.
+export const FAMILIES = ["loaded", "trans", "extinct", "twins", "mono", "king", "halftruth", "spy", "sixth", "radar", "second", "fresh", "manip", "clean", "census", "oracle", "tunnel", "glass", "blind", "godless", "prophet", "hive", "broken", "ghost"];
 export const CARD: Record<string, CardDef> = Object.fromEntries(DECK.map((c) => [c.id, c]));
 
 // Families that can't be held twice (identical cards never stack anyway).
-const ONE_PER_FAMILY = new Set(["trans", "extinct"]);
+const ONE_PER_FAMILY = new Set(["trans", "extinct", "king"]);
 
 // Would this card clash with what the player already holds?
 export function clashes(def: CardDef, held: CardInst[]): boolean {
@@ -101,6 +140,9 @@ export function clashes(def: CardDef, held: CardInst[]): boolean {
     const pair = [def, d];
     const loaded = pair.find((c) => c.family === "loaded"), extinct = pair.find((c) => c.family === "extinct");
     if (loaded && extinct && loaded.params.face === extinct.params.face) return true;
+    if (pair.some((c) => c.family === "twins") && pair.some((c) => c.family === "mono")) return true;
+    const king = pair.find((c) => c.family === "king");
+    if (king && extinct && king.params.face === extinct.params.face) return true;
     const trans = pair.find((c) => c.family === "trans");
     if (trans && extinct && (trans.params.to === extinct.params.face || trans.params.from === extinct.params.face)) return true;
   }
@@ -173,20 +215,66 @@ export interface Rolled {
   hiddenIdx: number[]; // which ones (indexes into dice)
   glass: number[]; // indexes on show for everyone
   changed: number; // dice a transmutation turned
+  ghost: { idx: number; shown: number } | null; // Ghost Die: what the owner sees on that die
 }
 
-// The roll pipeline: odds -> bans -> normalise -> roll -> transformations -> correlations -> lock -> visibility.
-export function rollWith(n: number, held: CardInst[], rand: Rand): Rolled {
+const famOf = (held: CardInst[]) => held.map((h) => CARD[h.def]).filter(Boolean);
+
+// One die through the odds, the transmutation and the bans. Used for rolls and rerolls alike.
+function oneDie(held: CardInst[], rand: Rand): { v: number; turned: boolean } {
   const odds = faceOdds(held);
   const banned = bannedFaces(held);
-  const defs = held.map((h) => CARD[h.def]).filter(Boolean);
-  let dice = Array.from({ length: n }, () => pick(odds, rand));
-  // automatic transformations: one per player, applied once, never into a banned face
+  const trans = famOf(held).find((d) => d.family === "trans");
+  const v = pick(odds, rand);
+  if (trans && !banned.has(trans.params.to!) && v === trans.params.from) return { v: trans.params.to!, turned: true };
+  return { v, turned: false };
+}
+
+// Faces a die can still end on for this player (after bans and the transmutation).
+function finalFaces(held: CardInst[]): Set<number> {
+  const odds = faceOdds(held);
+  const banned = bannedFaces(held);
+  const trans = famOf(held).find((d) => d.family === "trans");
+  const out = new Set<number>();
+  for (let f = 1; f <= 6; f++) if (odds[f] > 0) out.add(trans && !banned.has(trans.params.to!) && f === trans.params.from ? trans.params.to! : f);
+  return out;
+}
+
+// Hand-wide rules: Monogamist (no repeats) and Broken Pair (never all the same). Null = no rule applies.
+function handRule(held: CardInst[], n: number): ((d: number[]) => boolean) | null {
+  const fam = new Set(famOf(held).map((d) => d.family));
+  const mono = fam.has("mono") && n >= 2 && n <= finalFaces(held).size;
+  const broken = fam.has("broken") && n >= 2 && finalFaces(held).size >= 2;
+  if (!mono && !broken) return null;
+  return (d) => (!mono || new Set(d).size === d.length) && (!broken || new Set(d).size >= 2);
+}
+
+// The roll pipeline: odds -> bans -> normalise -> roll -> transformations -> King -> Twins -> hand rules -> Hive -> lock -> visibility.
+// Hand rules are met by rolling again (so the odds stay those of the cards, just conditioned on the rule).
+export function rollWith(n: number, held: CardInst[], rand: Rand): Rolled {
+  const banned = bannedFaces(held);
+  const defs = famOf(held);
+  const has = (f: string) => defs.find((d) => d.family === f);
+  const king = has("king");
+  const kingOn = !!king && n >= 2 && !banned.has(king.params.face!);
+  // Twins needs two free dice (the King's die is spoken for). Broken Pair beats Twins on a two-dice hand.
+  const twinsOn = !!has("twins") && n - (kingOn ? 1 : 0) >= 2 && !(has("broken") && n === 2);
+  const rule = handRule(held, n);
+  let dice: number[] = [];
   let changed = 0;
-  const trans = defs.find((d) => d.family === "trans");
-  if (trans && !banned.has(trans.params.to!)) dice = dice.map((d) => (d === trans.params.from ? (changed++, trans.params.to!) : d));
-  // correlated dice: Hive Mind puts one face on every die
-  if (defs.some((d) => d.family === "hive") && n > 0) { const f = dice[0]; dice = dice.map(() => f); }
+  for (let attempt = 0; attempt < 400; attempt++) {
+    changed = 0;
+    dice = Array.from({ length: n }, () => { const o = oneDie(held, rand); if (o.turned) changed++; return o.v; });
+    if (kingOn) dice[0] = king!.params.face!;
+    if (twinsOn) {
+      const pool = Array.from({ length: n }, (_, i) => i).filter((i) => !(kingOn && i === 0));
+      const a = pool.splice(rand(pool.length), 1)[0], b = pool[rand(pool.length)];
+      dice[b] = dice[a];
+    }
+    if (!rule || rule(dice)) break;
+  }
+  // Hive Mind (a curse) beats everything: one face on every die.
+  if (has("hive") && n > 0) { const f = dice[0]; dice = dice.map(() => f); }
   dice.sort((a, b) => a - b);
   // visibility
   let hidden = 0;
@@ -195,8 +283,31 @@ export function rollWith(n: number, held: CardInst[], rand: Rand): Rolled {
   const order = shuffleIdx(n, rand);
   const hiddenIdx = order.slice(0, hidden).sort((a, b) => a - b);
   const glass = defs.some((d) => d.family === "glass") && n > 0 ? [order[n - 1]] : [];
-  return { dice, hidden, hiddenIdx, glass, changed };
+  // Ghost Die: one die keeps the face its owner saw, but half the time the real one changed underneath.
+  let ghost: Rolled["ghost"] = null;
+  if (has("ghost") && n > 0) {
+    const idx = order[n - 1];
+    ghost = { idx, shown: dice[idx] };
+    if (rand(2) === 0) {
+      const other = [...finalFaces(held)].filter((f) => f !== dice[idx]);
+      if (other.length) dice[idx] = other[rand(other.length)];
+    }
+  }
+  return { dice, hidden, hiddenIdx, glass, changed, ghost };
 }
+
+// Second Chance / Selective rerolls: one die again, through the same cards. Hive Mind keeps its face; hand rules still hold.
+export function rerollOne(dice: number[], idx: number, held: CardInst[], rand: Rand): number {
+  if (famOf(held).some((d) => d.family === "hive")) return dice[idx];
+  const rule = handRule(held, dice.length);
+  let v = dice[idx];
+  for (let attempt = 0; attempt < 400; attempt++) {
+    v = oneDie(held, rand).v;
+    if (!rule || rule(dice.map((d, i) => (i === idx ? v : d)))) break;
+  }
+  return v;
+}
+
 function shuffleIdx(n: number, rand: Rand): number[] {
   const a = Array.from({ length: n }, (_, i) => i);
   for (let i = n - 1; i > 0; i--) { const j = rand(i + 1); [a[i], a[j]] = [a[j], a[i]]; }
@@ -218,13 +329,14 @@ export function draftFor(adv: number, held: CardInst[], cooldown: number, cfg: C
   const kind = isCurse ? "curse" : "power";
   let rarity = pick(interpRow(isCurse ? cfg.curseRarity : cfg.powerRarity, adv), rand);
   rarity = Math.max(rarity, minRarity);
-  const cards = threeCards(kind, rarity, held, rand);
+  const off = new Set(FAMILIES.filter((_, i) => (cfg.families?.[i] ?? 1) <= 0));
+  const cards = threeCards(kind, rarity, held, rand, off);
   if (!cards.length) return null;
   return { kind, mandatory: isCurse, cards, rarity };
 }
 
-export function threeCards(kind: "power" | "curse", rarity: number, held: CardInst[], rand: Rand): string[] {
-  const fits = (d: CardDef) => (kind === "curse" ? d.category === "curse" : d.category !== "curse") && !clashes(d, held);
+export function threeCards(kind: "power" | "curse", rarity: number, held: CardInst[], rand: Rand, off: Set<string> = new Set()): string[] {
+  const fits = (d: CardDef) => (kind === "curse" ? d.category === "curse" : d.category !== "curse") && !off.has(d.family) && !clashes(d, held);
   const at = (r: number) => shuffleArr(DECK.filter((d) => d.rarity === r && fits(d)), rand);
   const out: CardDef[] = [];
   // Three at the drawn rarity where possible; short of that, fill from the next lower rarities (higher ones only as a last resort).
@@ -250,9 +362,23 @@ export const cardView = (inst: CardInst) => {
   const d = CARD[inst.def];
   if (!d) return null;
   const desc = d.family === "prophet" && inst.extra ? `No jokers and no ${WORD[inst.extra][1]}. Four faces left.` : d.desc;
-  return { iid: inst.iid, id: d.id, name: d.name, desc, category: d.category, rarity: d.rarity, icon: d.icon, family: d.family, hands: inst.hands ?? null };
+  return { iid: inst.iid, id: d.id, name: d.name, desc, category: d.category, rarity: d.rarity, icon: d.icon, family: d.family, hands: inst.hands ?? null, target: d.target ?? null, info: !!d.info, opp: inst.opp ?? null, face: inst.face ?? null };
 };
 export const defView = (id: string) => {
   const d = CARD[id];
-  return d && { id: d.id, name: d.name, desc: d.desc, category: d.category, rarity: d.rarity, icon: d.icon, family: d.family };
+  return d && { id: d.id, name: d.name, desc: d.desc, category: d.category, rarity: d.rarity, icon: d.icon, family: d.family, target: d.target ?? null, info: !!d.info };
 };
+
+// EXACTLY bonus: how unlikely was the call, from public info only? N dice on the table, k in the bid, p = 1/3 (face or joker).
+export function exactOdds(N: number, k: number, p = 1 / 3): number {
+  if (k < 0 || k > N) return 0;
+  let c = 1;
+  for (let i = 1; i <= k; i++) c = (c * (N - k + i)) / i;
+  return c * Math.pow(p, k) * Math.pow(1 - p, N - k);
+}
+// Thresholds in % (descending): at or above the first = uncommon, the second = rare, the third = epic, below all = legendary.
+export function bonusRarity(prob: number, thresholds: number[]): number {
+  const pc = prob * 100;
+  for (let i = 0; i < thresholds.length; i++) if (pc >= thresholds[i]) return i + 1;
+  return Math.min(4, thresholds.length + 1);
+}
