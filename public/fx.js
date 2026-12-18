@@ -1,5 +1,5 @@
-// Sin Alma game FX: Sin Alma Radio (Phil's releases on shuffle), pixel sound effects, haptics and tactile gestures.
-// Shared by sinlash, Never Have I Ever Sinned and SIN & TONIC. Keep this file identical in all three repos.
+// Sin Alma game FX: Sin Radio (Phil's releases on shuffle), pixel sound effects, haptics and tactile gestures.
+// Shared by all Sin Alma games. Keep the radio, UI and helpers identical; only the game-specific SFX/patterns differ.
 //
 // Sound needs one tap or key press first (browser autoplay rules); the big screen shows a "Click for sound" button.
 // Settings (mute, music volume, effects volume, vibration) are remembered per device and per role:
@@ -7,6 +7,9 @@
 //
 // Radio: a playlist JSON (see sinlash public/audio/radio.json) shuffled without repeats, crossfaded like a DJ set,
 // with previous/next in the sound panel, on the keyboard (B / N) and on media keys / the lock screen.
+// Station idents (playlist "idents"): a deep voice "You are listening to Sin Radio..." talks over the mix when the radio
+// starts and at every `identEvery`-th automatic track change, with the music ducked underneath like a real station.
+// The sound button is a little Sin Radio boombox: its speakers pump with the bass, its display shows the track.
 
 const DEFAULTS = {
   screen: { muted: false, music: 0.7, sfx: 0.7, haptics: true },
@@ -17,7 +20,7 @@ const SKIP_FADE = 0.6; // seconds when someone presses next/previous
 
 let role = "phone";
 let s = load(role);
-let ctx = null, master, musicBus, sfxBus, duckGain, sweep;
+let ctx = null, master, musicBus, sfxBus, duckGain, sweep, tracksBus, talkGain, analyser;
 let ui = null;
 const DEBUG = (() => { try { return localStorage.getItem("sa-fx:debug") === "1"; } catch { return false; } })();
 const log = (...a) => DEBUG && console.debug("[fx]", ...a);
@@ -42,7 +45,12 @@ function ensureCtx() {
   sfxBus = ctx.createGain();
   const comp = ctx.createDynamicsCompressor(); // keeps stingers on top of loud masters from clipping
   comp.threshold.value = -6; comp.ratio.value = 4; comp.attack.value = 0.005; comp.release.value = 0.2;
+  tracksBus = ctx.createGain(); // the decks; the station ident goes straight into musicBus and stays on top
+  talkGain = ctx.createGain(); // dips the tracks while the ident talks
+  tracksBus.connect(talkGain).connect(musicBus);
   musicBus.connect(sweep).connect(duckGain).connect(master);
+  analyser = ctx.createAnalyser(); analyser.fftSize = 512; analyser.smoothingTimeConstant = 0.6; // drives the boombox speakers
+  duckGain.connect(analyser);
   sfxBus.connect(master);
   master.connect(comp).connect(ctx.destination);
   applyLevels(true);
@@ -67,7 +75,7 @@ function unlock() {
 }
 ["pointerdown", "keydown", "touchend"].forEach((ev) => addEventListener(ev, unlock, { capture: true, passive: true }));
 
-// ---- Sin Alma Radio --------------------------------------------------------------------------
+// ---- Sin Radio -------------------------------------------------------------------------------
 let radioUrl = "/audio/radio.json";
 let playlist = null, playlistP = null;
 let wantRadio = false; // the game wants music (we're in a room)
@@ -85,7 +93,12 @@ function loadPlaylist() {
     try { url = localStorage.getItem("sa-fx:radio") || url; } catch { /* ignore */ } // local testing override
     const base = new URL(url, location.href);
     playlistP = fetch(base, { cache: "no-cache" }).then((r) => (r.ok ? r.json() : null)).catch(() => null).then((p) => {
-      playlist = { station: p?.station || "Sin Alma Radio", tracks: (p?.tracks || []).map((t) => ({ ...t, url: new URL(t.src, base).href })) };
+      playlist = {
+        station: p?.station || "Sin Radio",
+        tracks: (p?.tracks || []).map((t) => ({ ...t, url: new URL(t.src, base).href })),
+        idents: (p?.idents || []).map((t) => ({ ...t, url: new URL(t.src, base).href })),
+        identEvery: p?.identEvery || 3,
+      };
       log("playlist", playlist.tracks.length);
       return playlist;
     });
@@ -108,7 +121,7 @@ function makeDeck() {
   audio.preload = "auto";
   audio.setAttribute("playsinline", "");
   const gain = ctx.createGain(); gain.gain.value = 0;
-  ctx.createMediaElementSource(audio).connect(gain).connect(musicBus);
+  ctx.createMediaElementSource(audio).connect(gain).connect(tracksBus);
   const d = { audio, gain, track: null, fading: false };
   audio.addEventListener("timeupdate", () => {
     if (d !== deck || d.fading || !audio.duration) return;
@@ -129,6 +142,44 @@ function fadeTo(d, value, secs) {
   g.setValueAtTime(g.value, t);
   g.linearRampToValueAtTime(value, t + secs);
 }
+// ---- station ident: the voice over the mix ----
+const identBufs = new Map(); // url -> Promise<AudioBuffer|null>
+let sinceIdent = 0, identN = 0, talking = null;
+function identBuf(id) {
+  if (!identBufs.has(id.url)) {
+    identBufs.set(id.url, fetch(id.url).then((r) => (r.ok ? r.arrayBuffer() : null))
+      .then((b) => b && new Promise((ok, no) => ctx.decodeAudioData(b, ok, no))).catch(() => null));
+  }
+  return identBufs.get(id.url);
+}
+function pickIdent() { // in turn: the full line when the radio comes on, then the next ones
+  const ids = playlist?.idents || [];
+  return ids.length ? ids[identN++ % ids.length] : null;
+}
+/** Play a station ident over the radio (the tracks dip under it). Resolves when it ends; skipped when the radio is off. */
+export async function ident(delay = 0) {
+  if (!ctx || talking || !(wantRadio && musicOn()) || ctx.state !== "running") return;
+  const id = pickIdent();
+  if (!id) return;
+  talking = id;
+  const buf = await identBuf(id);
+  if (!buf || !(wantRadio && musicOn())) { talking = null; return; }
+  const src = ctx.createBufferSource(), g = ctx.createGain();
+  src.buffer = buf; g.gain.value = id.gain ?? 1;
+  src.connect(g).connect(musicBus);
+  const t0 = ctx.currentTime + delay + 0.05, t1 = t0 + buf.duration, tg = talkGain.gain;
+  tg.cancelScheduledValues(ctx.currentTime);
+  tg.setValueAtTime(tg.value, ctx.currentTime);
+  tg.linearRampToValueAtTime(0.3, t0 + 0.4);
+  tg.setValueAtTime(0.3, t1 - 0.6);
+  tg.linearRampToValueAtTime(1, t1 + 0.8);
+  src.start(t0);
+  sinceIdent = 0;
+  log("ident", id.src);
+  setTimeout(() => ui?.onAir(true), delay * 1000);
+  return new Promise((done) => (src.onended = () => { talking = null; ui?.onAir(false); done(); }));
+}
+
 // Start a track on the free deck and fade the old one out.
 function playIndex(i, secs) {
   const tr = playlist.tracks[i];
@@ -176,6 +227,8 @@ export async function next(opts = {}) {
   if (!ctx) return;
   await loadPlaylist();
   if (!playlist.tracks.length) return;
+  // Like a station: an ident when the radio comes on, then every few tracks, over the crossfade (never on a manual skip).
+  if (opts.first || (opts.auto && ++sinceIdent >= playlist.identEvery)) ident(opts.first ? 0 : XFADE * 0.4);
   if (at < hist.length - 1) at++;
   else { hist.push(drawNext()); at = hist.length - 1; }
   playIndex(hist[at], opts.auto ? XFADE : opts.first ? 1.5 : SKIP_FADE);
@@ -188,6 +241,14 @@ export function prev() {
   playIndex(hist[at], SKIP_FADE);
 }
 export const nowPlaying = () => (deck?.track && musicOn() && wantRadio ? { ...deck.track, station: playlist?.station } : null);
+/** Bass level 0..1 of what the radio plays right now (for visuals). */
+export function level() {
+  if (!analyser || !nowPlaying() || ctx.state !== "running") return 0;
+  const a = level.a || (level.a = new Uint8Array(analyser.frequencyBinCount));
+  analyser.getByteFrequencyData(a);
+  let sum = 0; for (let i = 1; i < 7; i++) sum += a[i]; // ~40-300 Hz at 44.1/48 kHz
+  return Math.min(1, Math.max(0, (sum / 6 - 90) / 140));
+}
 
 function mediaSession(tr) {
   const ms = navigator.mediaSession;
@@ -352,6 +413,12 @@ const ICON_ON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9h4l5-4
 const ICON_OFF = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9h4l5-4v14l-5-4H3z" fill="currentColor"/><path d="M16 9l6 6M22 9l-6 6" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>';
 const ICON_PREV = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5h2.5v14H6zM20 5v14L9.5 12z" fill="currentColor"/></svg>';
 const ICON_NEXT = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15.5 5H18v14h-2.5zM4 5l10.5 7L4 19z" fill="currentColor"/></svg>';
+// The Sin Radio boombox (the sound button). Pure HTML/CSS so it stays crisp from a phone corner to a TV.
+const BOOMBOX = '<span class="fx-bb__ant" aria-hidden="true"></span><span class="fx-bb__handle" aria-hidden="true"></span>'
+  + '<span class="fx-bb__body" aria-hidden="true"><span class="fx-bb__spk"><i></i></span>'
+  + '<span class="fx-bb__mid"><span class="fx-bb__brand">sin radio</span><span class="fx-bb__lcd"><b class="fx-bb__led"></b><span class="fx-bb__txt"><span></span></span></span>'
+  + '<span class="fx-bb__keys"></span></span>'
+  + '<span class="fx-bb__spk"><i></i></span></span>';
 
 function el(tag, props = {}, ...kids) {
   const e = document.createElement(tag);
@@ -368,7 +435,14 @@ function el(tag, props = {}, ...kids) {
 /** Mount the sound button once. Call after the page has a body. */
 export function mount() {
   if (ui) return;
-  const btn = el("button", { class: "fx-btn", type: "button", "aria-haspopup": "dialog", "aria-expanded": "false" });
+  // The boombox: tapping it opens the sound panel, its two transport keys skip back and forth.
+  const box = el("div", { class: "fx-bb", html: BOOMBOX });
+  const btn = el("button", { class: "fx-bb__open", type: "button", "aria-haspopup": "dialog", "aria-expanded": "false" });
+  const key = (label, title, icon, fn) => el("button", { class: "fx-bb__key", type: "button", "aria-label": label, title, html: icon, "data-fx-tap": "off",
+    onclick: (e) => { e.stopPropagation(); sfx("tap"); fn(); } });
+  box.querySelector(".fx-bb__keys").append(key("Previous track", "Previous track (B)", ICON_PREV, () => prev()), el("i", { "aria-hidden": "true" }), key("Next track", "Next track (N)", ICON_NEXT, () => next()));
+  box.prepend(btn);
+  const lcd = box.querySelector(".fx-bb__txt > span");
   const slider = (key, label) => {
     const input = el("input", { type: "range", min: "0", max: "100", step: "1", "aria-label": label });
     const val = el("span", { class: "fx-val pixel" });
@@ -387,10 +461,10 @@ export function mount() {
   const track = el("div", { class: "fx-track" }, el("span", { class: "fx-eq", "aria-hidden": "true" }, el("i"), el("i"), el("i")), el("div", { class: "fx-track__txt" }, title, artist), prevBtn, nextBtn);
   const hint = el("p", { class: "fx-now" });
   const panel = el("div", { class: "fx-panel", role: "dialog", "aria-label": "Sound settings", hidden: "" },
-    el("div", { class: "fx-head" }, el("span", { class: "eyebrow" }, "sin alma radio"), muteBtn),
+    el("div", { class: "fx-head" }, el("span", { class: "eyebrow" }, "sin radio"), muteBtn),
     track, hint, music.row, effects.row, hapRow);
   const unlockBtn = el("button", { class: "fx-unlock", type: "button", hidden: "", onclick: () => unlock() }, el("span", { html: ICON_ON }), " Click for sound");
-  const np = el("div", { class: "fx-np", hidden: "", "aria-live": "polite" }, el("span", { class: "fx-np__k pixel" }, "now playing"), el("span", { class: "fx-np__t" }), el("span", { class: "fx-np__a" }));
+  const np = el("div", { class: "fx-np", hidden: "", "aria-live": "polite" }, el("span", { class: "fx-np__k pixel" }, "sin radio · now playing"), el("span", { class: "fx-np__t" }), el("span", { class: "fx-np__a" }));
   const close = () => { panel.hidden = true; btn.setAttribute("aria-expanded", "false"); };
   btn.addEventListener("click", (e) => { e.stopPropagation(); panel.hidden = !panel.hidden; btn.setAttribute("aria-expanded", String(!panel.hidden)); });
   document.addEventListener("click", (e) => { if (!panel.hidden && !panel.contains(e.target) && e.target !== btn) close(); });
@@ -402,13 +476,20 @@ export function mount() {
     if (k === "n") next();
     if (k === "b") prev();
   });
-  document.body.append(el("div", { class: "fx" }, np, unlockBtn, panel, btn));
+  document.body.append(el("div", { class: "fx" }, np, unlockBtn, panel, box));
+  // Speakers pump with the bass while the radio plays (one rAF loop, idle when nothing plays or the tab is hidden).
+  const pump = () => {
+    const v = (document.hidden ? 0 : level()).toFixed(2);
+    if (v !== pump.v) box.style.setProperty("--lvl", (pump.v = v));
+    requestAnimationFrame(pump);
+  };
+  if (!matchMedia("(prefers-reduced-motion: reduce)").matches) requestAnimationFrame(pump);
   ui = {
     np, unlockBtn,
+    onAir(on) { box.classList.toggle("is-onair", on); ui.now(); },
     refresh() {
       const off = s.muted || (s.music <= 0.001 && s.sfx <= 0.001);
-      btn.innerHTML = off ? ICON_OFF : ICON_ON;
-      btn.classList.toggle("is-off", off);
+      box.classList.toggle("is-off", off);
       btn.setAttribute("aria-label", off ? "Sound off. Open sound settings" : "Sound on. Open sound settings");
       btn.title = "Sound (M = mute, N = next track)";
       muteBtn.textContent = s.muted ? "Unmute" : "Mute all";
@@ -423,6 +504,9 @@ export function mount() {
     },
     now() {
       const np = nowPlaying();
+      const txt = talking ? "on air · live from berlin" : np ? `${np.title} · ${np.artist}` : s.muted ? "muted" : !musicOn() ? "radio off" : "tune in";
+      if (lcd.textContent !== txt) { lcd.textContent = txt; lcd.parentElement.classList.toggle("is-scroll", txt.length > 11); lcd.style.setProperty("--n", txt.length); }
+      box.classList.toggle("is-playing", !!np);
       track.hidden = !np;
       if (np) { title.textContent = np.title; artist.textContent = np.artist; }
       hint.textContent = np ? "" : s.muted ? "Muted." : !wantRadio ? "The radio starts when you join a room." : s.music <= 0.001

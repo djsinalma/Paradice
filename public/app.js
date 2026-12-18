@@ -2,10 +2,10 @@
 // this file only renders state and sends player actions.
 
 // Must match src/build.ts. A different server build makes the page reload itself.
-const BUILD = "2026-12-18.4";
+const BUILD = "2026-12-18.5";
 
-import * as Fx from "/fx.js?v=2026-12-18.4";
-// Sin Alma Radio lives on sinlash (one playlist for all the games).
+import * as Fx from "/fx.js?v=2026-12-18.5";
+// Sin Radio lives on sinlash (one playlist for all the games).
 Fx.setRadio("https://sinlash.sinalma-official.workers.dev/audio/radio.json");
 
 const $app = document.getElementById("app");
@@ -1036,7 +1036,7 @@ function renderPresent(prev) {
 }
 
 // ---- sound + haptics ---------------------------------------------------------------------
-// The big screen carries Sin Alma Radio and the public moments. Phones buzz for their own moments.
+// The big screen carries Sin Radio and the public moments. Phones buzz for their own moments.
 const fxMem = { tick: "", hurry: "", soul: "" };
 function fxOnState(prev, s) {
   Fx.radio(true);
