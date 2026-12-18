@@ -145,7 +145,7 @@ export class Room extends DurableObject<Env> {
       if (s && s.build !== BUILD) {
         // Room from an older version: keep the code and the players, drop any game in progress.
         s.build = BUILD;
-        s.mode = s.mode ?? "normal"; s.rounds = s.rounds ?? 3; s.party = s.party ?? true; s.enhanced = s.enhanced ?? false;
+        s.mode = s.mode ?? "normal"; s.rounds = s.rounds ?? 3; s.party = s.party ?? true; s.enhanced = s.enhanced ?? true;
         this.resetGame(s);
         for (const p of Object.values(s.players ?? {})) {
           if (!p.avatar || !AVATAR_IDS.has(p.avatar)) p.avatar = shuffle(AVATARS.map((a) => a.id))[0];
@@ -185,7 +185,7 @@ export class Room extends DurableObject<Env> {
   async create(code: string): Promise<boolean> {
     if (this.state && Date.now() - this.state.lastActivity < IDLE_TTL_MS) return false;
     const now = Date.now();
-    const s = { build: BUILD, code, createdAt: now, lastActivity: now, hostId: null, players: {}, gameNo: 0, mode: "normal", rounds: 3, party: true, enhanced: false } as unknown as RoomState;
+    const s = { build: BUILD, code, createdAt: now, lastActivity: now, hostId: null, players: {}, gameNo: 0, mode: "normal", rounds: 3, party: true, enhanced: true } as unknown as RoomState;
     this.resetGame(s);
     this.state = s;
     await this.save();
