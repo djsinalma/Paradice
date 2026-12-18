@@ -116,3 +116,10 @@ body.is-present .fx-unlock { font-size: max(11px, 1.6vmin); padding: 1.6vmin 2.2
   body:not(.is-present) .fx { top: calc(24px + env(safe-area-inset-top)); bottom: auto; flex-direction: column-reverse; }
   body:not(.is-present) .fx-bb { font-size: .62px; }
 }
+
+/* Phones: a strip at the top belongs to the boombox, so it never covers a logo, the Leave link or the HUD (2026-12-18). */
+@media (max-width: 760px) {
+  body:not(.is-present) .fx { top: calc(10px + env(safe-area-inset-top)); }
+  body:not(.is-present) .app { padding-top: calc(68px + env(safe-area-inset-top)); }
+  body:not(.is-present).is-home .screen { min-height: calc(100svh - 92px - env(safe-area-inset-top) - env(safe-area-inset-bottom)); }
+}
