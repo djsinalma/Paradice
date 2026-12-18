@@ -2,9 +2,9 @@
 // this file only renders state and sends player actions.
 
 // Must match src/build.ts. A different server build makes the page reload itself.
-const BUILD = "2026-12-18.1";
+const BUILD = "2026-12-18.2";
 
-import * as Fx from "/fx.js?v=2026-12-18.1";
+import * as Fx from "/fx.js?v=2026-12-18.2";
 // Sin Alma Radio lives on sinlash (one playlist for all the games).
 Fx.setRadio("https://sinlash.sinalma-official.workers.dev/audio/radio.json");
 
@@ -390,6 +390,10 @@ const STYLES = [
   { name: "Midnight Blue", body: "#141414", hi: "#3a3a3a", pip: "#00e0ff", edge: "#000" },
   { name: "Hot Pink", body: "#fc048c", hi: "#ff6cbc", pip: "#121212", edge: "#8a0350" },
   { name: "Riviera", body: "#00e0ff", hi: "#8ef3ff", pip: "#fc048c", edge: "#007f91" },
+  { name: "Lagoon", body: "#00e0ff", hi: "#8ef3ff", pip: "#121212", edge: "#007f91" },
+  { name: "Limoncello", body: "#ffd84a", hi: "#fff0a8", pip: "#fc048c", edge: "#b48a00" },
+  { name: "Pearl", body: "#f4f1ea", hi: "#ffffff", pip: "#fc048c", edge: "#a9a49a" },
+  { name: "Bubblegum", body: "#fc048c", hi: "#ff6cbc", pip: "#ffffff", edge: "#8a0350" },
 ];
 const PIPS = {
   1: [[50, 50]], 2: [[28, 28], [72, 72]], 3: [[26, 26], [50, 50], [74, 74]], 4: [[28, 28], [72, 28], [28, 72], [72, 72]],
@@ -398,7 +402,7 @@ const PIPS = {
 let dieN = 0;
 // One die as SVG. v = 0 draws a blank (hidden) die. Ones are wild: the ace gets a big pip with a ring.
 function dieSvg(v, style = 0) {
-  const st = STYLES[style % 4];
+  const st = STYLES[style % STYLES.length];
   const id = "dg" + (++dieN);
   const pips = v ? PIPS[v].map(([x, y]) => v === 1
     ? `<circle cx="${x}" cy="${y}" r="15" fill="${st.pip}"/><circle cx="${x}" cy="${y}" r="21" fill="none" stroke="${st.pip}" stroke-width="3" opacity="0.6"/><circle cx="${x - 4}" cy="${y - 5}" r="4" fill="#fff" opacity="0.35"/>`
@@ -485,7 +489,6 @@ function renderHome() {
     h("div", { class: "logo" },
       h("h1", { class: "logo__mark" }, h("img", { src: LOGO(), alt: "Paradice", width: 751, height: 291 })),
       h("p", { class: "logo__tag" }, "Roll. Bluff. ", h("b", {}, "Survive.")),
-      h("div", { class: "logo__dice", "aria-hidden": "true" }, [6, 1, 4, 1, 5].map((v, i) => dieEl(v, i % 4, "die--home"))),
     ),
     h("div", { class: "card home-join" },
       h("label", { class: "label", for: "name" }, "Your name"),
@@ -544,10 +547,12 @@ function setupCard() {
 
 function stylePicker() {
   const mine = me();
-  return h("div", { class: "styles" }, STYLES.map((st, i) =>
-    h("button", { class: `style ${mine?.style === i ? "is-on" : ""}`, "aria-pressed": String(mine?.style === i), "aria-label": st.name, onclick: () => { Fx.fx("clack"); send({ t: "style", style: i }); } },
+  return h("div", { class: "styles" }, STYLES.map((st, i) => {
+    const by = state.players.find((p) => p.style === i && p.id !== state.me);
+    return h("button", { class: `style ${mine?.style === i ? "is-on" : ""} ${by ? "is-taken" : ""}`, disabled: !!by, "aria-pressed": String(mine?.style === i), "aria-label": by ? `${st.name}, taken by ${by.name}` : st.name, onclick: () => { Fx.fx("clack"); send({ t: "style", style: i }); } },
       h("span", { class: "style__dice" }, dieEl(5, i, "die--sm"), dieEl(1, i, "die--sm")),
-      h("span", { class: "style__name" }, st.name))));
+      h("span", { class: "style__name" }, by ? by.name : st.name));
+  }));
 }
 
 function renderLobby() {
@@ -615,19 +620,43 @@ function renderLobby() {
 }
 
 // ---- my cup --------------------------------------------------------------------------------
-// Your dice sit under a cup. Tap to lift it and peek, tap again to cover. It drops back down on every new roll.
+// While the table rolls, the cup shakes. Then it lifts and the dice tumble out onto the table, faces still
+// spinning, and land on what you rolled. Tap the cup to cover them again, tap again to peek.
 function cupEl({ shaking = false } = {}) {
   const r = rnd();
   const dice = state.myDice || [];
   const key = `${state.gameNo}:${r.no}:${r.hand}`;
+  let tumble = false;
+  if (!shaking && ui.rolled !== key) { ui.rolled = key; ui.lift = key; tumble = true; }
   const lifted = ui.lift === key && !shaking;
-  const box = h("div", { class: `cup ${lifted ? "is-lifted" : ""} ${shaking ? "is-shaking" : ""}`, "data-dyn": "cup" },
-    h("div", { class: "cup__dice" }, dice.map((v, i) => { const d = dieEl(v, me()?.style ?? 0, "die--mine"); d.style.setProperty("--i", i); return d; })),
+  const style = me()?.style ?? 0;
+  const box = h("div", { class: `cup ${lifted ? "is-lifted" : ""} ${shaking ? "is-shaking" : ""} ${tumble ? "is-pouring" : ""}`, "data-dyn": "cup" },
+    h("div", { class: "cup__dice" }, dice.map((v, i) => {
+      const d = dieEl(tumble ? 1 + Math.floor(Math.random() * 6) : v, style, `die--mine ${tumble ? "is-tumbling" : ""}`);
+      d.style.setProperty("--i", i);
+      if (tumble) {
+        d.style.setProperty("--x", `${Math.round((Math.random() - 0.5) * 160)}px`);
+        d.style.setProperty("--spin", `${(Math.random() < 0.5 ? -1 : 1) * (Math.random() < 0.5 ? 720 : 1080)}deg`);
+        tumbleFaces(d, v, style, 520 + i * 90);
+      }
+      return d;
+    })),
     h("button", { class: "cup__cup", "aria-label": lifted ? "Cover your dice" : "Lift the cup", disabled: shaking,
       onclick: () => { ui.lift = lifted ? null : key; Fx.fx(lifted ? "tap" : "clack"); box.replaceWith(cupEl()); } },
       h("span", { class: "cup__body" }), h("img", { class: "cup__mark", src: "/img/sa-stamp-pink.png", alt: "" }), h("span", { class: "cup__rim" }), h("span", { class: "cup__label pixel" }, shaking ? "rolling…" : lifted ? "" : "tap to peek")),
   );
   return box;
+}
+// Faces flicker while a die spins, then it lands on the real value.
+function tumbleFaces(el, v, style, ms) {
+  const t0 = performance.now();
+  const step = () => {
+    if (!el.isConnected && performance.now() - t0 > 50) return;
+    if (performance.now() - t0 >= ms) { el.innerHTML = dieSvg(v, style); el.dataset.v = v; return; }
+    el.innerHTML = dieSvg(1 + Math.floor(Math.random() * 6), style);
+    setTimeout(step, 75);
+  };
+  step();
 }
 
 // ---- roll + bid --------------------------------------------------------------------------
@@ -766,12 +795,44 @@ function renderReveal() {
     revealBlock());
 }
 
+// A laughing devil: pink face, horns, eyes squeezed shut, mouth wide open, tears of joy.
+const DEVIL_SVG = `<svg viewBox="0 0 120 120" aria-hidden="true">
+  <path d="M22 44 C10 30 12 12 22 4 C24 18 30 26 40 30Z" fill="#121212" stroke="#121212" stroke-width="3" stroke-linejoin="round"/>
+  <path d="M98 44 C110 30 108 12 98 4 C96 18 90 26 80 30Z" fill="#121212" stroke="#121212" stroke-width="3" stroke-linejoin="round"/>
+  <path d="M24 38 C18 28 18 18 22 10" fill="none" stroke="#ff6cbc" stroke-width="2.5" stroke-linecap="round" opacity="0.8"/>
+  <circle cx="60" cy="66" r="44" fill="#fc048c" stroke="#121212" stroke-width="5"/>
+  <ellipse cx="46" cy="40" rx="16" ry="9" fill="#ff8fca" opacity="0.6" transform="rotate(-20 46 40)"/>
+  <path d="M30 46 L48 54" stroke="#121212" stroke-width="5" stroke-linecap="round"/><path d="M90 46 L72 54" stroke="#121212" stroke-width="5" stroke-linecap="round"/>
+  <path d="M33 62 Q41 52 49 62" fill="none" stroke="#121212" stroke-width="5" stroke-linecap="round"/><path d="M71 62 Q79 52 87 62" fill="none" stroke="#121212" stroke-width="5" stroke-linecap="round"/>
+  <path d="M31 70 C26 78 27 84 31 84 C35 84 35 78 31 70Z" fill="#00e0ff" stroke="#121212" stroke-width="2"/><path d="M89 70 C84 78 85 84 89 84 C93 84 93 78 89 70Z" fill="#00e0ff" stroke="#121212" stroke-width="2"/>
+  <path d="M36 74 Q60 72 84 74 Q82 104 60 106 Q38 104 36 74Z" fill="#121212"/>
+  <path d="M40 75 Q60 73 80 75 L79 81 Q60 79 41 81Z" fill="#fff"/>
+  <path d="M46 98 Q60 88 74 98 Q66 105 60 105 Q54 105 46 98Z" fill="#ff6cbc"/>
+</svg>`;
+function devilEl(cls = "") { const el = h("span", { class: `devil ${cls}` }); el.innerHTML = DEVIL_SVG; return el; }
+
+// NAUGHTY: someone called BLUFF on your bid and you were telling the truth. You got away with it.
+function naughty(sh) {
+  const p = byId(sh.bidder);
+  const ov = h("div", { class: "naughty", "aria-live": "assertive" },
+    h("div", { class: "naughty__burst" }, Array.from({ length: 14 }, (_, i) => { const b = h("i"); b.style.setProperty("--a", `${i * 360 / 14}deg`); b.style.setProperty("--k", i % 3); return b; })),
+    h("div", { class: "naughty__av" }, p ? h("img", { src: avSrc(p.avatar), alt: "" }) : null, hornsIcon("naughty__horns")),
+    h("p", { class: "naughty__t" }, "naughty!"),
+    h("p", { class: "naughty__sub" }, h("b", {}, p?.name ?? "?"), " got away with it"));
+  document.body.append(ov);
+  Fx.sfx("naughty");
+  if (!state.screen && sh.bidder === state.me) Fx.haptic("naughty");
+  setTimeout(() => ov.classList.add("is-out"), 2600);
+  setTimeout(() => ov.remove(), 3200);
+}
+
 // SOUL CLAIMED: Pure Chaos. The fallen player's last die flies across the table into the claimer's cup.
 function soulClaimed(root, sh) {
   const from = root.querySelector(`[data-seat="${sh.out}"] img`) || root.querySelector(`[data-seat="${sh.out}"]`);
   const to = root.querySelector(`.seats [data-seat="${sh.claimedBy}"] img`) || root.querySelector(`[data-seat="${sh.claimedBy}"] img`);
   const ov = h("div", { class: "soul", "aria-live": "assertive" },
     h("div", { class: "soul__flash" }),
+    devilEl("soul__devil"),
     h("p", { class: "soul__t" }, "SOUL", h("br"), "CLAIMED"),
     h("p", { class: "soul__sub" }, h("b", {}, nameOf(sh.claimedBy)), " takes ", h("b", {}, nameOf(sh.out)), "'s last die"));
   document.body.append(ov);
@@ -1041,6 +1102,10 @@ function afterRender() {
   const key = `${state.gameNo}:${r.no}:${r.hand}`;
   if (fxMem.count !== key) { fxMem.count = key; runCount($app); }
   else { $app.querySelector(".reveal")?.classList.add("is-done"); const c = $app.querySelector("[data-count]"); if (c) c.textContent = c.dataset.count; }
+  if (sh.kind === "bluff" && sh.correct && !sh.claimedBy && fxMem.naughty !== key) {
+    fxMem.naughty = key;
+    setTimeout(() => { if (state?.phase === "reveal") naughty(sh); }, 900 + sh.count * HIT_MS + 700);
+  }
   if (sh.claimedBy && fxMem.soul !== key) {
     fxMem.soul = key;
     setTimeout(() => { if (state?.phase === "reveal") soulClaimed($app, sh); }, 900 + sh.count * HIT_MS + 900);

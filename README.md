@@ -7,7 +7,7 @@ Presentation Mode, Sin Alma Radio and haptics.
 ## How it plays
 
 1. Players join a 4-letter table on their phones, pick one of the 16 Sin Alma avatars and one of four dice looks
-   (pink pips on black, blue pips on black, black pips on pink, pink pips on blue). Seat order = join order, clockwise.
+   (8 looks: Phil's four, pink pips on black, blue pips on black, black pips on pink, pink pips on blue, plus four more; every player at the table has their own). Seat order = join order, clockwise.
 2. The host picks **Normal** or **Pure Chaos**, a single round or a **championship** of 3 or 5 rounds, and party rules on/off.
 3. **Roll:** everyone rolls under their cup (tap the cup to peek). Each phone only ever receives its own dice.
 4. **Bid** on the whole table, e.g. "3 × fives". Bids are on 2 to 6, **ones are wild** and count as any face.
@@ -17,7 +17,7 @@ Presentation Mode, Sin Alma Radio and haptics.
 6. No dice left = out (party rules: a sip). Last player holding dice wins the round.
 7. **Next hand:** whoever lost (BLUFF) or won/lost (EXACTLY) a die opens. If that player is out, the next player still in, clockwise.
 8. **Pure Chaos:** when a call knocks someone out, the other side of that showdown claims their last die: **SOUL CLAIMED**
-   (full-screen animation, the die flies across the table). The opener rule stays the same.
+   (laughing devil, glitch title, the die flies across the table). A bid that survives a BLUFF call gets **NAUGHTY!**. The opener rule stays the same.
 9. **Championship:** the round's champion starts the next round with 6 dice, the first to fall with 4, everyone else 5.
    Points: one per player outlasted, per round. Ranking: rounds won, then points. Party rules: the worst championship takes a shot.
    Awards: Lie Detector, Sharpshooter, Soul Collector, Worst Poker Face.

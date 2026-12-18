@@ -376,7 +376,7 @@ body:not(.is-home) .card, body:not(.is-home) .hud { background: rgba(16, 12, 22,
 /* ---- home ---------------------------------------------------------------------------- */
 .is-home .logo__mark { width: min(100%, 520px); filter: drop-shadow(0 6px 18px rgba(0, 0, 0, 0.55)); }
 .logo__dice { display: flex; gap: 10px; margin-top: 2px; }
-.die--home { width: 40px; animation: tumble 3.6s ease-in-out infinite; animation-delay: calc(var(--k, 0) * 0.2s); }
+.die--home { display: none; width: 40px; animation: tumble 3.6s ease-in-out infinite; animation-delay: calc(var(--k, 0) * 0.2s); }
 .die--home:nth-child(2) { --k: 1; } .die--home:nth-child(3) { --k: 2; } .die--home:nth-child(4) { --k: 3; } .die--home:nth-child(5) { --k: 4; }
 @keyframes tumble { 0%, 70%, 100% { transform: translateY(0) rotate(0); } 78% { transform: translateY(-14px) rotate(-90deg); } 86% { transform: translateY(0) rotate(-180deg); } 92% { transform: translateY(-4px) rotate(-180deg); } }
 .logo--small { padding: 4px 0 0; }
@@ -435,6 +435,18 @@ body:not(.is-home) .card, body:not(.is-home) .hud { background: rgba(16, 12, 22,
 .cup::before { content: ""; position: absolute; inset: 0; opacity: 0.35; background: repeating-linear-gradient(178deg, rgba(0, 0, 0, 0.18) 0 3px, transparent 3px 11px); }
 .cup__dice { position: absolute; inset: 0; display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px; padding: 14px; }
 .cup__dice .die { animation: settle 0.5s var(--pop) both; animation-delay: calc(var(--i) * 60ms); transform: rotate(calc((var(--i) - 2) * 7deg)); }
+/* Poured out of the cup: thrown from under the rim, bouncing twice, spinning. */
+.cup__dice .die.is-tumbling { animation: pour 1s cubic-bezier(.25,.8,.3,1) both; animation-delay: calc(var(--i) * 90ms); }
+@keyframes pour {
+  0% { transform: translate(var(--x), -110px) rotate(0) scale(0.7); opacity: 0; }
+  15% { opacity: 1; }
+  45% { transform: translate(calc(var(--x) * 0.35), 0) rotate(calc(var(--spin) * 0.7)) scale(1.05); }
+  62% { transform: translate(calc(var(--x) * 0.15), -26px) rotate(calc(var(--spin) * 0.88)); }
+  78% { transform: translate(calc(var(--x) * 0.05), 0) rotate(calc(var(--spin) * 0.97)); }
+  88% { transform: translate(0, -6px) rotate(var(--spin)); }
+  100% { transform: translate(0, 0) rotate(calc((var(--i) - 2) * 7deg + var(--spin))); } }
+.cup.is-pouring .cup__cup { animation: lift 0.45s var(--pop) both; }
+@keyframes lift { from { transform: translateY(0) rotate(0); } }
 @keyframes settle { from { transform: translateY(-30px) rotate(90deg); opacity: 0; } }
 .cup__cup { position: absolute; left: 50%; top: 12px; width: min(62%, 240px); height: 150px; margin-left: calc(min(62%, 240px) / -2); border: 0; padding: 0; cursor: pointer; background: none;
   filter: drop-shadow(0 12px 14px rgba(0, 0, 0, 0.65)); transition: transform 0.5s var(--pop); z-index: 2; }
@@ -561,7 +573,8 @@ body.is-chaos .card { border-color: rgba(252, 4, 140, 0.35); }
 .style__dice { display: flex; gap: 4px; }
 .style__dice .die { width: min(28px, 7vw); }
 .style__dice .die:last-child { transform: rotate(14deg); }
-.style__name { font-size: 10px; font-weight: 700; color: #cfcfcf; text-align: center; }
+.style.is-taken { opacity: 0.35; cursor: default; }
+.style__name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; font-size: 10px; font-weight: 700; color: #cfcfcf; text-align: center; }
 .style.is-on { border-color: var(--pink); box-shadow: 0 0 12px rgba(252, 4, 140, 0.4); transform: translateY(-2px); }
 .player .die { margin-left: auto; }
 .select__big { border-radius: 50%; }
@@ -669,3 +682,33 @@ body.is-chaos .card { border-color: rgba(252, 4, 140, 0.35); }
 @media (max-width: 380px) { .seat { flex-basis: 56px; } .seat__av { width: 38px; } .picker__step { width: 44px; height: 44px; } }
 .turn-card__mine { display: flex; gap: 4px; }
 .turn-card__mine .die { width: 22px; }
+.no-anim .cup__dice .die:not(.is-tumbling) { animation: none; }
+
+/* Laughing devil on SOUL CLAIMED */
+.devil { display: inline-block; line-height: 0; }
+.devil svg { width: 100%; height: auto; display: block; filter: drop-shadow(0 0 24px rgba(252, 4, 140, 0.8)); }
+.soul__devil { width: clamp(110px, 32vw, 220px); animation: devilIn 0.6s var(--pop) both, laugh 0.24s ease-in-out 0.6s infinite alternate; }
+.is-present .soul__devil { width: 26vmin; }
+@keyframes devilIn { from { transform: scale(0) rotate(-40deg); opacity: 0; } }
+@keyframes laugh { from { transform: rotate(-7deg) translateY(0) scale(1); } to { transform: rotate(7deg) translateY(-6px) scale(1.04); } }
+
+/* NAUGHTY: your bid survived a BLUFF call */
+.naughty { position: fixed; inset: 0; z-index: 40; display: grid; place-content: center; justify-items: center; gap: 8px; pointer-events: none; text-align: center;
+  background: radial-gradient(circle at 50% 45%, rgba(252, 4, 140, 0.32), rgba(10, 4, 14, 0.7) 65%); animation: soulIn 0.3s ease-out both; }
+.naughty.is-out { animation: soulOut 0.6s ease-in forwards; }
+.naughty__burst { position: absolute; left: 50%; top: 42%; width: 0; height: 0; }
+.naughty__burst i { position: absolute; left: -6px; top: -6px; width: 12px; height: 12px; border-radius: 50%; background: var(--pink); box-shadow: 0 0 10px var(--pink);
+  animation: burst 1.1s cubic-bezier(.2,.8,.3,1) 0.15s both; transform: rotate(var(--a)) translateY(0); }
+.naughty__burst i:nth-child(3n) { background: var(--cyan); box-shadow: 0 0 10px var(--cyan); width: 8px; height: 8px; }
+.naughty__burst i:nth-child(3n+1) { background: #fff; clip-path: polygon(50% 0, 62% 38%, 100% 50%, 62% 62%, 50% 100%, 38% 62%, 0 50%, 38% 38%); border-radius: 0; width: 16px; height: 16px; box-shadow: none; }
+@keyframes burst { to { transform: rotate(var(--a)) translateY(calc(-120px - var(--k) * 40px)) scale(0.4); opacity: 0; } }
+.naughty__av { position: relative; width: clamp(96px, 28vw, 180px); line-height: 0; animation: devilIn 0.5s var(--pop) both, wiggle 0.5s ease-in-out 0.5s 3; }
+.naughty__av img { width: 100%; border: 4px solid var(--pink); box-shadow: 0 0 30px rgba(252, 4, 140, 0.8); }
+.naughty__horns { position: absolute; left: 50%; top: -16%; width: 70%; transform: translateX(-50%); }
+.naughty__horns svg { width: 100%; height: auto; }
+@keyframes wiggle { 25% { transform: rotate(-8deg); } 75% { transform: rotate(8deg); } }
+.naughty__t { font-family: var(--script); font-size: clamp(64px, 20vw, 170px); line-height: 1; color: #fff; transform: rotate(-6deg);
+  text-shadow: 0 0 8px #fff, 0 0 22px var(--pink), 0 0 44px var(--pink), 4px 4px 0 var(--pink); animation: callSlam 0.5s var(--pop) 0.15s both, neon 1.6s steps(1) 0.7s infinite; }
+@keyframes neon { 0%, 100% { opacity: 1; } 8% { opacity: 0.55; } 10% { opacity: 1; } 52% { opacity: 0.7; } 54% { opacity: 1; } }
+.naughty__sub { font-size: clamp(16px, 4vw, 32px); color: #fff; background: rgba(0, 0, 0, 0.55); padding: 6px 14px; border-radius: 999px; animation: in 0.5s var(--pop) 0.4s both; }
+.naughty__sub b { color: var(--pink); }

@@ -23,7 +23,7 @@ interface Player {
   connected: boolean;
   joinedAt: number;
   avatar: string;
-  style: number; // dice look 0..3
+  style: number; // dice look 0..7, unique per table
   wins: number; // rounds won
   pts: number; // championship points: one per player outlasted, per round
   sips: number;
@@ -94,6 +94,7 @@ interface RoomState {
 
 const IDLE_TTL_MS = 3 * 60 * 60 * 1000;
 const FACES = [2, 3, 4, 5, 6];
+const STYLES = 8; // dice looks: every player at the table gets their own
 
 function clean(v: unknown, max: number): string {
   return String(v ?? "").replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim().slice(0, max);
@@ -137,7 +138,7 @@ export class Room extends DurableObject<Env> {
         this.resetGame(s);
         for (const p of Object.values(s.players ?? {})) {
           if (!p.avatar || !AVATAR_IDS.has(p.avatar)) p.avatar = shuffle(AVATARS.map((a) => a.id))[0];
-          p.style = Number.isInteger(p.style) ? p.style % 4 : 0;
+          p.style = Number.isInteger(p.style) ? p.style % STYLES : 0;
           this.resetPlayer(p);
         }
         await ctx.storage.put("state", s);
@@ -228,10 +229,13 @@ export class Room extends DurableObject<Env> {
         if (!AVATAR_IDS.has(msg.id)) return;
         me.avatar = msg.id;
         return this.commit();
-      case "style":
-        if (![0, 1, 2, 3].includes(Number(msg.style))) return;
-        me.style = Number(msg.style);
+      case "style": {
+        const st = Number(msg.style);
+        if (!Number.isInteger(st) || st < 0 || st >= STYLES) return;
+        if (Object.values(s.players).some((p) => p.id !== pid && p.style === st)) return this.sendError(ws, "style_taken", "Someone else rolls with those dice.");
+        me.style = st;
         return this.commit();
+      }
       case "setup": {
         if (!isHost || s.phase !== "lobby") return;
         if (msg.mode === "normal" || msg.mode === "chaos") s.mode = msg.mode;
@@ -328,7 +332,8 @@ export class Room extends DurableObject<Env> {
       const takenAv = new Set(Object.values(s.players).map((p) => p.avatar));
       const freeAv = AVATARS.map((a) => a.id).filter((a) => !takenAv.has(a));
       const avatar = shuffle(freeAv.length ? freeAv : AVATARS.map((a) => a.id))[0];
-      const style = Object.keys(s.players).length % 4;
+      const usedSt = new Set(Object.values(s.players).map((p) => p.style));
+      const style = [...Array(STYLES).keys()].find((i) => !usedSt.has(i)) ?? 0;
       player = { id: rid(10), name, token: rid(24), connected: true, joinedAt: Date.now(), avatar, style } as Player;
       this.resetPlayer(player);
       s.players[player.id] = player;
