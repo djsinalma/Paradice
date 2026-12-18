@@ -38,7 +38,7 @@ async function settings(patch) {
 }
 const room = async () => (await fetch(`${BASE}/api/rooms`, { method: "POST" }).then((r) => r.json())).code;
 
-const old = await settings({ timers: { rollSeconds: 1, turnSeconds: 30, revealSeconds: 1, chaosSeconds: 1, roundEndSeconds: 1 }, dice: { start: 3, max: 4 } });
+const old = await settings({ timers: { rollSeconds: 1, turnSeconds: 30, revealSeconds: 1, chaosSeconds: 1, roundEndSeconds: 1 }, dice: { start: 3 } });
 let failed = false;
 try {
   // ---- a 3-round Pure Chaos championship with 4 players and a TV ----

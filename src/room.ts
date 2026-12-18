@@ -476,7 +476,7 @@ export class Room extends DurableObject<Env> {
       other = bid.pid;
     }
     if (show.gainer) {
-      if (r.dice[pid].length < st.dice.max) r.dice[pid].push(1);
+      r.dice[pid].push(1); // no cap: EXACTLY can grow your stack without limit
       r.starter = pid;
     }
     if (show.loser) {

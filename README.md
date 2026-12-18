@@ -13,7 +13,7 @@ Presentation Mode, Sin Alma Radio and haptics.
 4. **Bid** on the whole table, e.g. "3 × fives". Bids are on 2 to 6, **ones are wild** and count as any face.
    A raise is more dice (any face) or the same number of dice with a higher face.
 5. **BLUFF:** all cups up. Bid wrong, the bidder loses a die; bid right, the caller loses one.
-   **EXACTLY:** exact count, the caller wins a die (max 6); otherwise the caller loses one.
+   **EXACTLY:** exact count, the caller wins a die (no upper limit); otherwise the caller loses one.
 6. No dice left = out (party rules: a sip). Last player holding dice wins the round.
 7. **Next hand:** whoever lost (BLUFF) or won/lost (EXACTLY) a die opens. If that player is out, the next player still in, clockwise.
 8. **Pure Chaos:** when a call knocks someone out, the other side of that showdown claims their last die: **SOUL CLAIMED**

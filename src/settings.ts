@@ -4,14 +4,14 @@ import type { Env } from "./worker";
 
 export interface Settings {
   timers: { rollSeconds: number; turnSeconds: number; revealSeconds: number; chaosSeconds: number; roundEndSeconds: number };
-  dice: { start: number; max: number }; // dice per player at the start of a round, most dice anyone can hold
+  dice: { start: number }; // dice per player at the start of a round (no upper limit afterwards)
   sips: { out: number; worst: number }; // party rules: knocked out = a sip, worst championship = a shot (counted as sips)
   game: { minPlayers: number; maxPlayers: number; rounds: number };
 }
 
 export const DEFAULT_SETTINGS: Settings = {
   timers: { rollSeconds: 3, turnSeconds: 45, revealSeconds: 8, chaosSeconds: 4, roundEndSeconds: 12 },
-  dice: { start: 5, max: 6 },
+  dice: { start: 5 },
   sips: { out: 1, worst: 1 },
   game: { minPlayers: 2, maxPlayers: 8, rounds: 3 },
 };
@@ -41,7 +41,6 @@ export class Config extends DurableObject<Env> {
       next.game.minPlayers = Math.max(2, Math.min(8, Math.round(next.game.minPlayers)));
       next.game.maxPlayers = Math.max(next.game.minPlayers, Math.min(8, Math.round(next.game.maxPlayers)));
       next.dice.start = Math.max(1, Math.min(8, Math.round(next.dice.start)));
-      next.dice.max = Math.max(next.dice.start + 1, Math.min(10, Math.round(next.dice.max)));
       for (const k of Object.keys(next.timers) as (keyof Settings["timers"])[]) next.timers[k] = Math.max(1, Math.min(600, next.timers[k]));
       await this.ctx.storage.put("settings", next);
       return json({ settings: next });
