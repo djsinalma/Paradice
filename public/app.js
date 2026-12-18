@@ -2,9 +2,9 @@
 // this file only renders state and sends player actions.
 
 // Must match src/build.ts. A different server build makes the page reload itself.
-const BUILD = "2026-12-18.8";
+const BUILD = "2026-12-18.9";
 
-import * as Fx from "/fx.js?v=2026-12-18.8";
+import * as Fx from "/fx.js?v=2026-12-18.9";
 // Sin Radio lives on sinlash (one playlist for all the games).
 Fx.setRadio("https://sinlash.sinalma-official.workers.dev/audio/radio.json");
 
@@ -630,18 +630,26 @@ function renderLobby() {
 // ---- cards (Enhanced) ---------------------------------------------------------------
 // Power-ups are brand pink, curses brand blue. Stars show the rarity, like a trading card.
 const RARITY = ["common", "uncommon", "rare", "epic", "legendary"];
-const CAT_LABEL = { permanent: "Power-up · permanent", consumable: "Power-up · one shot", curse: "Curse" };
+const CAT_LABEL = { permanent: "Power-up", consumable: "Power-up · once", curse: "Curse" };
 const stars = (n) => "★".repeat(n + 1);
-function playCard(c, { mini = false, on = false, onclick = null } = {}) {
+// Hand-painted scene per card family (Blind Spot and Blind Faith each have their own).
+const cardArt = (c) => `/img/cards/${c.id === "blindspot" || c.id === "blindfaith" ? c.id : c.family}.webp?v=${BUILD}`;
+function playCard(c, { mini = false, on = false, onclick = null, deal = null } = {}) {
   const curse = c.category === "curse";
   const type = curse ? `Curse${c.hands ? ` · ${c.hands} hand${c.hands === 1 ? "" : "s"} left` : ""}` : CAT_LABEL[c.category];
-  return h(onclick ? "button" : "div", { class: `pc ${curse ? "pc--curse" : "pc--power"} ${c.rarity >= 4 ? "pc--legend" : ""} ${mini ? "pc--mini" : ""} ${on ? "is-on" : ""}`, onclick, "aria-pressed": onclick ? String(on) : null, "aria-label": onclick ? `${c.name}, ${RARITY[c.rarity]}` : null },
-    h("span", { class: "pc__in" },
-      h("span", { class: "pc__name" }, c.name),
-      h("span", { class: "pc__type" }, type),
-      h("span", { class: "pc__stars", "aria-label": RARITY[c.rarity] }, stars(c.rarity)),
-      mini ? null : h("span", { class: "pc__art" }, c.icon),
-      h("span", { class: "pc__desc" }, c.desc)));
+  const el = h(onclick ? "button" : "div", { class: `pc ${curse ? "pc--curse" : "pc--power"} ${c.rarity >= 4 ? "pc--legend" : ""} ${mini ? "pc--mini" : ""} ${on ? "is-on" : ""} ${deal != null ? "pc--deal" : ""}`, onclick, "aria-pressed": onclick ? String(on) : null, "aria-label": `${c.name}, ${RARITY[c.rarity]}. ${c.desc}` },
+    h("span", { class: "pc__flip" },
+      h("span", { class: "pc__face" },
+        h("span", { class: "pc__art" }, h("img", { src: cardArt(c), alt: "", loading: "lazy", decoding: "async" })),
+        h("span", { class: "pc__stars", "aria-hidden": "true" }, stars(c.rarity)),
+        h("span", { class: "pc__txt" },
+          h("span", { class: "pc__name" }, c.name),
+          h("span", { class: "pc__type" }, type),
+          h("span", { class: "pc__rule" }),
+          h("span", { class: "pc__desc" }, c.desc))),
+      h("span", { class: "pc__back", "aria-hidden": "true" })));
+  if (deal != null) el.style.setProperty("--d", deal);
+  return el;
 }
 // Small public markers: everyone sees how many cards someone holds and how rare, never what they do.
 function cardChips(id) {
@@ -656,7 +664,7 @@ function myCardsEl() {
   return h("details", { class: "card mycards", open: ui.cardsOpen || null, ontoggle: (e) => { ui.cardsOpen = e.target.open; } },
     h("summary", { class: "row mycards__sum" },
       h("span", { class: "eyebrow" }, "your cards"),
-      mine.length ? h("span", { class: "mycards__icons" }, mine.map((c) => h("span", { class: `mycards__i ${c.category === "curse" ? "is-curse" : ""}` }, c.icon))) : h("span", { class: "muted" }, "none yet"),
+      mine.length ? h("span", { class: "mycards__icons" }, mine.map((c) => h("span", { class: `mycards__i ${c.category === "curse" ? "is-curse" : ""}` }, h("img", { src: cardArt(c), alt: "" })))) : h("span", { class: "muted" }, "none yet"),
       h("span", { class: "pixel muted" }, "+")),
     mine.length ? h("div", { class: "mycards__list" }, mine.map((c) => playCard(c, { mini: true }))) : h("p", { class: "muted" }, "You'll draft one after the hand."),
     state.mine?.hidden ? h("p", { class: "mycards__note" }, `${state.mine.hidden} of your dice ${state.mine.hidden === 1 ? "is" : "are"} hidden from you. They still count.`) : null);
@@ -679,7 +687,7 @@ function renderDraft() {
       myCardsEl());
   }
   const key = `${state.gameNo}:${r.no}:${r.hand}`;
-  if (ui.draft?.key !== key) ui.draft = { key, card: null, replace: null };
+  if (ui.draft?.key !== key) ui.draft = { key, card: null, replace: null, dealt: false };
   const d = ui.draft;
   const curse = o.kind === "curse";
   const picked = o.cards.find((c) => c.id === d.card);
@@ -690,7 +698,8 @@ function renderDraft() {
       h("span", { class: "eyebrow" }, curse ? "you're too far ahead" : r.hand === 0 ? "pick your opener" : "card draft"),
       h("p", { class: "draft__t" }, curse ? "Pick your poison" : "Pick a power-up"),
       h("p", { class: "muted" }, curse ? "A curse lands no matter what. Choose the one you can play around." : "Take one, or pass. Only you see your cards.")),
-    h("div", { class: "draft__cards" }, o.cards.map((c) => playCard(c, { on: d.card === c.id, onclick: () => { d.card = c.id; d.replace = null; Fx.fx("select"); box.replaceWith(redraw()); } }))),
+    h("div", { class: "draft__cards" }, o.cards.map((c, i) => playCard(c, { deal: ui.draft.dealt ? null : i, on: d.card === c.id, onclick: () => { d.card = c.id; d.replace = null; Fx.fx("select"); box.replaceWith(redraw()); } }))),
+    h("p", { class: "draft__detail" }, picked ? [h("b", {}, picked.name), picked.desc] : "Tap a card to read it."),
     full ? h("div", { class: "card draft__swap" },
       h("span", { class: "label" }, "Slots full. Give one up:"),
       h("div", { class: "draft__held" }, held.map((c) => playCard(c, { mini: true, on: d.replace === c.iid, onclick: () => { d.replace = c.iid; Fx.fx("tap"); box.replaceWith(redraw()); } })))) : null,
@@ -699,6 +708,8 @@ function renderDraft() {
         !picked ? "Tap a card" : full && !d.replace ? "Pick a card to give up" : curse ? `Take ${picked.name}` : `Take ${picked.name}`),
       curse ? null : h("button", { class: "btn btn--ghost", onclick: () => { Fx.fx("tap"); send({ t: "pass" }); } }, "Pass")),
   );
+  // Deal once; taps redraw without dealing again.
+  if (!ui.draft.dealt) { ui.draft.dealt = true; Fx.sfx("clack"); }
   return box;
 }
 // Who's still choosing. Public: power-up or curse, and how rare the pick was.
