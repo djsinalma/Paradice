@@ -1,12 +1,46 @@
-/* Sin Alma game FX: sound button + panel, scratch card, swipe card. Shared by all 3 games (keep identical). */
+/* Sin Alma game FX: Sin Radio boombox + panel, scratch card, swipe card. Shared by all games (keep identical). */
 .fx { position: fixed; z-index: 60; left: max(12px, env(safe-area-inset-left)); bottom: calc(14px + env(safe-area-inset-bottom)); display: flex; flex-direction: column; align-items: flex-start; gap: 8px; pointer-events: none; }
 .fx > * { pointer-events: auto; }
 body:has(.sticky-cta) .fx { bottom: calc(86px + env(safe-area-inset-bottom)); }
-.fx-btn { width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center; padding: 0; border: 1px solid rgba(252, 4, 140, .55); background: rgba(18, 18, 18, .82); color: var(--pink, #fc048c); backdrop-filter: blur(6px); cursor: pointer; box-shadow: 0 0 0 0 rgba(252, 4, 140, .0); transition: transform .12s, box-shadow .2s; }
-.fx-btn svg { width: 20px; height: 20px; }
-.fx-btn:hover { box-shadow: 0 0 14px rgba(252, 4, 140, .45); }
-.fx-btn:active { transform: scale(.92); }
-.fx-btn.is-off { color: var(--subtle, #898989); border-color: rgba(255, 255, 255, .18); }
+/* Sin Radio boombox (the sound button). Sized in em: font-size = 1/100 of its width. */
+.fx-bb { --lvl: 0; position: relative; font-size: .8px; width: 160em; height: 80em; padding: 0; border: 0; background: none; cursor: pointer; color: #f4f4f4; transition: transform .12s, filter .2s; filter: drop-shadow(0 6em 10em rgba(0, 0, 0, .6)); -webkit-tap-highlight-color: transparent; }
+.fx-bb:hover { filter: drop-shadow(0 0 14em rgba(252, 4, 140, .55)); }
+.fx-bb:has(.fx-bb__open:active) { transform: scale(.96); }
+.fx-bb__open, .fx-bb__key { font: inherit; }
+.fx-bb__open { position: absolute; inset: 15em 0 0; z-index: 1; padding: 0; border: 0; border-radius: 12em; background: none; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+.fx-bb__open:focus-visible { outline: 2px solid var(--cyan, #00e0ff); outline-offset: 4px; }
+.fx-bb > span { position: absolute; display: block; pointer-events: none; }
+.fx-bb__handle { left: 48em; right: 48em; top: 2em; height: 16em; border: 5em solid #2a2a2a; border-bottom: 0; border-radius: 12em 12em 0 0; box-shadow: inset 0 2em 0 rgba(255, 255, 255, .08); }
+.fx-bb__ant { right: 16em; top: -26em; width: 3em; height: 50em; background: linear-gradient(90deg, #6b6b6b, #d8d8d8 50%, #5a5a5a); border-radius: 2em; transform: rotate(28deg); transform-origin: bottom center; }
+.fx-bb__ant::before { content: ""; position: absolute; left: -2.5em; top: -4em; width: 8em; height: 8em; border-radius: 50%; background: var(--pink, #fc048c); box-shadow: 0 0 8em var(--pink, #fc048c); }
+.fx-bb__body { left: 0; right: 0; top: 15em; bottom: 0; border-radius: 12em; background: linear-gradient(180deg, #2b2b2b, #151515 55%, #0d0d0d); border: 3em solid var(--pink, #fc048c); box-shadow: inset 0 0 0 2em #121212, inset 0 3em 0 2em rgba(255, 255, 255, .06), 0 0 12em rgba(252, 4, 140, .35); display: grid !important; grid-template-columns: 36em minmax(0, 1fr) 36em; align-items: center; gap: 6em; padding: 0 7em; }
+.fx-bb__spk { position: relative; width: 36em; height: 36em; border-radius: 50%; background: repeating-radial-gradient(circle, #1b1b1b 0 1.6em, #090909 1.6em 3.2em); box-shadow: 0 0 0 2.5em #3a3a3a, 0 0 0 3.5em #0b0b0b, inset 0 0 4em #000; display: grid; place-items: center; }
+.fx-bb__spk i { width: 15em; height: 15em; border-radius: 50%; background: radial-gradient(circle at 40% 35%, #ff6fc0, var(--pink, #fc048c) 45%, #7a0044 100%); box-shadow: 0 0 calc(4em + var(--lvl) * 14em) rgba(252, 4, 140, calc(.35 + var(--lvl) * .6)); transform: scale(calc(.9 + var(--lvl) * .35)); }
+.fx-bb__mid { display: grid; gap: 4.5em; align-content: center; min-width: 0; }
+.fx-bb__brand { font: 8.5em/1 var(--display, sans-serif); letter-spacing: .04em; text-align: center; color: var(--pink, #fc048c); text-shadow: 0 0 .4em rgba(252, 4, 140, .6); white-space: nowrap; }
+.fx-bb.is-off .fx-bb__brand { color: #5a5a5a; text-shadow: none; }
+.fx-bb__lcd { position: relative; display: flex; align-items: center; gap: 2.5em; height: 17em; padding: 0 4em; border-radius: 3em; background: #1a0010; border: 1.2em solid #3a0a24; box-shadow: inset 0 0 5em rgba(252, 4, 140, .35); overflow: hidden; }
+.fx-bb__led { flex: none; width: 3.5em; height: 3.5em; border-radius: 50%; background: #4a2a3a; }
+.fx-bb.is-playing .fx-bb__led { background: var(--pink, #fc048c); box-shadow: 0 0 4em var(--pink, #fc048c); }
+.fx-bb.is-onair .fx-bb__led { background: var(--cyan, #00e0ff); box-shadow: 0 0 5em var(--cyan, #00e0ff); animation: fx-blink .5s steps(2) infinite; }
+@keyframes fx-blink { 50% { opacity: .25; } }
+.fx-bb__txt { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; font: 8em/1 var(--pixel, monospace); text-transform: uppercase; color: #ff7cc6; text-shadow: 0 0 .5em rgba(252, 4, 140, .9); }
+.fx-bb__txt > span { display: inline-block; }
+.fx-bb__txt.is-scroll > span { padding-left: 100%; animation: fx-marquee calc(var(--n, 20) * .32s) linear infinite; }
+@keyframes fx-marquee { to { transform: translateX(-100%); } }
+.fx-bb__keys { display: flex; gap: 4em; justify-content: center; align-items: center; pointer-events: auto; position: relative; z-index: 2; }
+.fx-bb__keys > i { width: 5em; height: 5em; border-radius: 50%; background: linear-gradient(#ff4fae, #b8005f); }
+.fx-bb__key { position: relative; width: 20em; height: 11em; display: grid; place-items: center; padding: 0; border: 0; border-radius: 2.2em; background: linear-gradient(#4a4a4a, #222); box-shadow: 0 1.4em 0 #000; color: #f4f4f4; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+.fx-bb__key svg { width: 7.5em; height: 7.5em; }
+.fx-bb__key::after { content: ""; position: absolute; inset: min(0px, calc(5em - 16px)) min(0px, calc(2.5em - 8px)); } /* finger-sized hit area on the small phone boombox */
+.fx-bb__key:first-child::after { right: -2em; } .fx-bb__key:last-child::after { left: -2em; }
+.fx-bb__key:hover { color: var(--pink, #fc048c); }
+.fx-bb__key:active { transform: translateY(1.2em); box-shadow: 0 .2em 0 #000; }
+.fx-bb__key:focus-visible { outline: 2px solid var(--cyan, #00e0ff); outline-offset: 2px; }
+.fx-bb.is-off .fx-bb__body { border-color: #4a4a4a; box-shadow: inset 0 0 0 2em #121212, 0 0 0 transparent; }
+.fx-bb.is-off .fx-bb__spk i, .fx-bb.is-off .fx-bb__ant::before, .fx-bb.is-off .fx-bb__keys > i { background: #3a3a3a; box-shadow: none; }
+.fx-bb.is-off .fx-bb__txt { color: #6a6a6a; text-shadow: none; }
+.fx-bb.is-off .fx-bb__lcd { background: #141414; border-color: #262626; box-shadow: none; }
 .fx-panel { width: min(290px, calc(100vw - 24px)); background: #161616; border: 1px solid rgba(252, 4, 140, .45); border-radius: 14px; padding: 14px; display: grid; gap: 10px; box-shadow: 0 14px 40px rgba(0, 0, 0, .55); font-family: var(--body, sans-serif); color: var(--text, #f4f4f4); animation: fx-pop .16s ease-out; }
 .fx-panel[hidden], .fx-unlock[hidden], .fx-row[hidden] { display: none; }
 .fx-panel { width: min(320px, calc(100vw - 24px)); }
@@ -54,9 +88,8 @@ body:has(.sticky-cta) .fx { bottom: calc(86px + env(safe-area-inset-bottom)); }
 
 /* Big screen: bigger control in the corner, away from the timer bar. */
 body.is-present .fx { left: auto; right: 2vmin; bottom: 3.2vmin; align-items: flex-end; }
-body.is-present .fx-btn { width: 5.2vmin; height: 5.2vmin; min-width: 40px; min-height: 40px; opacity: .55; }
-body.is-present .fx-btn:hover, body.is-present .fx-btn[aria-expanded=true] { opacity: 1; }
-body.is-present .fx-btn svg { width: 55%; height: 55%; }
+body.is-present .fx-bb { font-size: max(1.1px, .18vmin); opacity: .8; }
+body.is-present .fx-bb:hover, body.is-present .fx-bb:has([aria-expanded=true]), body.is-present .fx-bb.is-onair { opacity: 1; }
 body.is-present .fx-unlock { font-size: max(11px, 1.6vmin); padding: 1.6vmin 2.2vmin; }
 
 /* Scratch card */
@@ -74,4 +107,4 @@ body.is-present .fx-unlock { font-size: max(11px, 1.6vmin); padding: 1.6vmin 2.2
 .swipe[data-lean=right]::after { opacity: 1; box-shadow: inset 0 0 0 3px var(--pink, #fc048c), 0 0 26px rgba(252, 4, 140, .55); }
 .swipe[data-lean=left]::after { opacity: 1; box-shadow: inset 0 0 0 3px var(--cyan, #00e0ff), 0 0 26px rgba(0, 224, 255, .45); }
 
-@media (prefers-reduced-motion: reduce) { .fx-unlock, .fx-eq i { animation: none; } .swipe { transition: none !important; } }
+@media (prefers-reduced-motion: reduce) { .fx-unlock, .fx-eq i, .fx-bb__txt.is-scroll > span, .fx-bb.is-onair .fx-bb__led { animation: none; } .fx-bb__txt.is-scroll > span { padding-left: 0; } .swipe { transition: none !important; } }
