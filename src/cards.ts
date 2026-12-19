@@ -22,6 +22,9 @@ export interface CardDef {
   // What the owner chooses before bidding: an opponent, a face, one of their own dice (+/- for Manipulation).
   target?: { opp?: boolean; face?: boolean; die?: boolean; dir?: boolean };
   info?: boolean; // tells you something, changes no dice
+  chaos?: boolean; // only drawn in Pure Chaos
+  trigger?: boolean; // one-shot that fires by itself (Ricochet, Double Down)
+  onTurn?: boolean; // one-shot played on your turn in the bidding (Reverse)
 }
 
 // One card someone holds. The definition stays shared; the instance tracks what is personal to it.
@@ -99,6 +102,19 @@ function buildDeck(): CardDef[] {
     { id: "census", family: "census", category: "consumable", rarity: 3, icon: "📜", info: true, target: { face: true }, name: "Census", desc: "Once: the exact count of one face on the whole table (jokers not counted).", params: {} },
     { id: "oracle", family: "oracle", category: "consumable", rarity: 4, icon: "👁️", info: true, target: { opp: true }, name: "Oracle", desc: "Once: see an opponent's whole hand (2+ dice).", params: {} },
   );
+  // ---- Pure Chaos only (Phil 2026-12-19): escalations, cards that hit the table, cards that bend the bidding ----
+  deck.push(
+    { id: "rigged-5", family: "rigged", chaos: true, category: "permanent", rarity: 2, icon: "🛠️", name: "Rigged Five", desc: "Your dice are forged: two fives, no two. Fives come up 1 in 3.", params: { face: 5 } },
+    { id: "rigged-6", family: "rigged", chaos: true, category: "permanent", rarity: 3, icon: "🛠️", name: "Rigged Six", desc: "Your dice are forged: two sixes, no two. Sixes come up 1 in 3.", params: { face: 6 } },
+    { id: "triplets", family: "triplets", chaos: true, category: "permanent", rarity: 2, icon: "🎲", name: "Triplets", desc: "Three of your dice always show the same face. Needs 3 dice.", params: {} },
+    { id: "harvest", family: "harvest", chaos: true, category: "permanent", rarity: 3, icon: "🌾", name: "Soul Harvest", desc: "When you claim a soul, you take two dice instead of one.", params: {} },
+    { id: "plague", family: "plague", chaos: true, category: "consumable", rarity: 2, icon: "☣️", target: { face: true }, name: "Plague", desc: "Once, before the bidding: pick a face. Every die on the table showing it rolls again, and can't land on it.", params: {} },
+    { id: "pickpocket", family: "pickpocket", chaos: true, category: "consumable", rarity: 2, icon: "🧤", target: { opp: true }, name: "Pickpocket", desc: "Once, before the bidding: steal a random blessing from an opponent. Works from the next roll.", params: {} },
+    { id: "devil", family: "devil", chaos: true, category: "consumable", rarity: 4, icon: "😈", name: "Devil's Dice", desc: "Once, before the bidding: every one of your dice turns into a joker.", params: {} },
+    { id: "ricochet", family: "ricochet", chaos: true, trigger: true, category: "consumable", rarity: 3, icon: "🪃", name: "Ricochet", desc: "Fires by itself: a BLUFF that would catch your bid bounces. The player after the caller loses the die instead.", params: {} },
+    { id: "doubledown", family: "doubledown", chaos: true, trigger: true, category: "consumable", rarity: 2, icon: "✌️", name: "Double Down", desc: "Fires by itself: someone calls BLUFF on your bid and it holds? They lose two dice.", params: {} },
+    { id: "reverse", family: "reverse", chaos: true, onTurn: true, category: "consumable", rarity: 1, icon: "🔁", name: "Reverse", desc: "Once, on your turn: play flips direction. The bidder has to raise their own bid.", params: {} },
+  );
   // ---- Curses ----
   // Tunnel Vision: one face comes up far too often. Low faces hurt most.
   const TUNNEL: Record<number, number> = { 6: 0, 5: 0, 4: 1, 3: 2, 2: 3 };
@@ -124,11 +140,12 @@ function buildDeck(): CardDef[] {
 
 export const DECK = buildDeck();
 // Admin switches families on and off (1 = in the deck, 0 = out), in this order.
-export const FAMILIES = ["loaded", "trans", "extinct", "twins", "mono", "king", "halftruth", "spy", "sixth", "radar", "second", "fresh", "manip", "clean", "census", "oracle", "tunnel", "glass", "blind", "godless", "prophet", "hive", "broken", "ghost"];
+export const FAMILIES = ["loaded", "trans", "extinct", "twins", "mono", "king", "halftruth", "spy", "sixth", "radar", "second", "fresh", "manip", "clean", "census", "oracle", "tunnel", "glass", "blind", "godless", "prophet", "hive", "broken", "ghost",
+  "rigged", "triplets", "harvest", "plague", "pickpocket", "devil", "ricochet", "doubledown", "reverse"];
 export const CARD: Record<string, CardDef> = Object.fromEntries(DECK.map((c) => [c.id, c]));
 
 // Families that can't be held twice (identical cards never stack anyway).
-const ONE_PER_FAMILY = new Set(["trans", "extinct", "king"]);
+const ONE_PER_FAMILY = new Set(["trans", "extinct", "king", "rigged"]);
 
 // Would this card clash with what the player already holds?
 export function clashes(def: CardDef, held: CardInst[]): boolean {
@@ -140,7 +157,11 @@ export function clashes(def: CardDef, held: CardInst[]): boolean {
     const pair = [def, d];
     const loaded = pair.find((c) => c.family === "loaded"), extinct = pair.find((c) => c.family === "extinct");
     if (loaded && extinct && loaded.params.face === extinct.params.face) return true;
-    if (pair.some((c) => c.family === "twins") && pair.some((c) => c.family === "mono")) return true;
+    if (pair.some((c) => c.family === "twins" || c.family === "triplets") && pair.some((c) => c.family === "mono")) return true;
+    if (pair.some((c) => c.family === "twins") && pair.some((c) => c.family === "triplets")) return true;
+    // Rigged dice have no two: nothing that needs a two.
+    const rigged = pair.find((c) => c.family === "rigged");
+    if (rigged && pair.some((c) => (c.family === "trans" && c.params.from === 2) || (c.family === "king" && c.params.face === 2) || (c.family === "loaded" && c.params.face === 2) || (c.family === "extinct" && c.params.face === 2))) return true;
     const king = pair.find((c) => c.family === "king");
     if (king && extinct && king.params.face === extinct.params.face) return true;
     const trans = pair.find((c) => c.family === "trans");
@@ -198,6 +219,8 @@ export function faceOdds(held: CardInst[]): number[] {
     if (d.family === "extinct" || d.family === "godless") banned.add(d.params.face!);
     if (d.family === "prophet") { banned.add(1); if (h.extra) banned.add(h.extra); }
   }
+  // Rigged: the two is struck off the die and stamped with the rigged face.
+  for (const h of held) { const d = CARD[h.def]; if (d?.family === "rigged" && d.params.face) { w[d.params.face] += w[2]; w[2] = 0; } }
   for (const f of banned) w[f] = 0;
   // 3. normalise (if everything got banned, fall back to a fair die)
   const sum = w.reduce((a, b) => a + b, 0);
@@ -269,6 +292,7 @@ export function rollWith(n: number, held: CardInst[], rand: Rand): Rolled {
   const kingOn = !!king && n >= 2 && !banned.has(king.params.face!);
   // Twins needs two free dice (the King's die is spoken for). Broken Pair beats Twins on a two-dice hand.
   const twinsOn = !!has("twins") && n - (kingOn ? 1 : 0) >= 2 && !(has("broken") && n === 2);
+  const tripletsOn = !!has("triplets") && n - (kingOn ? 1 : 0) >= 3 && !(has("broken") && n === 3);
   const rule = handRule(held, n);
   let dice: number[] = [];
   let changed = 0;
@@ -280,6 +304,11 @@ export function rollWith(n: number, held: CardInst[], rand: Rand): Rolled {
       const pool = Array.from({ length: n }, (_, i) => i).filter((i) => !(kingOn && i === 0));
       const a = pool.splice(rand(pool.length), 1)[0], b = pool[rand(pool.length)];
       dice[b] = dice[a];
+    }
+    if (tripletsOn) {
+      const pool = Array.from({ length: n }, (_, i) => i).filter((i) => !(kingOn && i === 0));
+      const a = pool.splice(rand(pool.length), 1)[0];
+      for (let k = 0; k < 2; k++) dice[pool.splice(rand(pool.length), 1)[0]] = dice[a];
     }
     if (!rule || rule(dice)) break;
   }
@@ -329,7 +358,7 @@ export interface Offer { kind: "power" | "curse"; mandatory: boolean; cards: str
 
 // Decide what a player gets after a hand. null: nothing this time (a curse draft while cursed or cooling down is skipped,
 // never turned into a power-up).
-export function draftFor(adv: number, held: CardInst[], cooldown: number, cfg: CardSettings, rand: Rand, minRarity = 0): Offer | null {
+export function draftFor(adv: number, held: CardInst[], cooldown: number, cfg: CardSettings, rand: Rand, minRarity = 0, chaos = false): Offer | null {
   const curseChance = interp(cfg.curseCurve, adv) / 100;
   const isCurse = minRarity === 0 && rand(1e6) < curseChance * 1e6;
   if (isCurse) {
@@ -340,6 +369,7 @@ export function draftFor(adv: number, held: CardInst[], cooldown: number, cfg: C
   let rarity = pick(interpRow(isCurse ? cfg.curseRarity : cfg.powerRarity, adv), rand);
   rarity = Math.max(rarity, minRarity);
   const off = new Set(FAMILIES.filter((_, i) => (cfg.families?.[i] ?? 1) <= 0));
+  if (!chaos) for (const d of DECK) if (d.chaos) off.add(d.family);
   const cards = threeCards(kind, rarity, held, rand, off);
   if (!cards.length) return null;
   return { kind, mandatory: isCurse, cards, rarity };
@@ -372,11 +402,11 @@ export const cardView = (inst: CardInst) => {
   const d = CARD[inst.def];
   if (!d) return null;
   const desc = d.family === "prophet" && inst.extra ? `No jokers and no ${WORD[inst.extra][1]}. Four faces left.` : d.desc;
-  return { iid: inst.iid, id: d.id, name: d.name, desc, category: d.category, rarity: d.rarity, icon: d.icon, family: d.family, hands: inst.hands ?? null, target: d.target ?? null, info: !!d.info, opp: inst.opp ?? null, face: inst.face ?? null };
+  return { iid: inst.iid, id: d.id, name: d.name, desc, category: d.category, rarity: d.rarity, icon: d.icon, family: d.family, hands: inst.hands ?? null, target: d.target ?? null, info: !!d.info, opp: inst.opp ?? null, face: inst.face ?? null, chaos: !!d.chaos, trigger: !!d.trigger, onTurn: !!d.onTurn };
 };
 export const defView = (id: string) => {
   const d = CARD[id];
-  return d && { id: d.id, name: d.name, desc: d.desc, category: d.category, rarity: d.rarity, icon: d.icon, family: d.family, target: d.target ?? null, info: !!d.info };
+  return d && { id: d.id, name: d.name, desc: d.desc, category: d.category, rarity: d.rarity, icon: d.icon, family: d.family, target: d.target ?? null, info: !!d.info, chaos: !!d.chaos, trigger: !!d.trigger, onTurn: !!d.onTurn };
 };
 
 // EXACTLY bonus: how unlikely was the call, from public info only? N dice on the table, k in the bid, p = 1/3 (face or joker).

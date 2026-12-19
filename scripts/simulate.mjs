@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 const BASE = process.argv[2] || "http://localhost:8787";
 const ADMIN = { authorization: "Bearer dev-admin", "content-type": "application/json" };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const CHAOS_FAM = ["rigged", "triplets", "harvest", "plague", "pickpocket", "devil", "ricochet", "doubledown", "reverse"];
 
 class Bot {
   constructor(name) { this.name = name; this.state = null; this.errors = []; this.states = []; }
@@ -307,6 +308,62 @@ try {
   assert.ok(botCards > 0, "bots take cards in drafts");
   console.log(`✓ bots: ${botBids}+ bot bids, ${botCalls} bot calls, bots held up to ${botCards} cards, game finished`);
   solo.ws.close();
+
+  // ---- Pure Chaos cards: only chaos families on, one human playing every card, three bots ----
+  {
+    const cur = await fetch(`${BASE}/api/admin/settings`, { headers: ADMIN }).then((r) => r.json());
+    const fam = cur.settings.cards.families.map((_, i) => (i >= 24 ? 1 : 0));
+    await settings({ timers: { turnSeconds: 3, revealSeconds: 2, chaosSeconds: 1, roundEndSeconds: 2, rollSeconds: 1 }, dice: { start: 3 },
+      cards: { draftSeconds: 3, prepSeconds: 3, families: fam, curseCurve: Array(9).fill(0), powerRarity: Array(5).fill([0, 20, 30, 25, 25]) } });
+    const codeC = await room();
+    const ch = new Bot("Chaos");
+    await ch.join(codeC);
+    for (let i = 0; i < 3; i++) ch.send({ t: "addBot" });
+    await ch.until(() => ch.state.players.length === 4);
+    ch.send({ t: "setup", rounds: 1, mode: "chaos", cards: true });
+    await ch.until(() => ch.state.setup.mode === "chaos" && ch.state.setup.cards);
+    ch.send({ t: "start" });
+    const seen = new Set();
+    let drafted = 0;
+    ch.onState = (s) => {
+      const r = s.round;
+      if (!r) return;
+      for (const e of r.events ?? []) seen.add(e.text.split(" ").slice(1, 3).join(" "));
+      if (r.show?.ricochet) seen.add("RICOCHET");
+      if (r.show?.doubled) seen.add("DOUBLE");
+      if (r.show?.harvest) seen.add("HARVEST");
+      for (const list of Object.values(r.cards ?? {})) for (const c of list) assert.ok(CHAOS_FAM.includes(c.family), "only chaos cards on: " + c.family);
+      const o = s.mine?.offer;
+      if (s.phase === "draft" && o && !o.done) {
+        const k = `d${r.no}:${r.hand}`; if (ch.k === k) return; ch.k = k; drafted++;
+        const card = o.cards.find((c) => !s.mine.cards.some((m) => m.category === c.category)) ?? o.cards[0];
+        const same = s.mine.cards.filter((c) => c.category === card.category);
+        ch.send({ t: "pick", card: card.id, replace: same.length >= s.mine.slots[card.category] ? same[0].iid : null });
+      }
+      if (s.phase === "prep" && s.mine?.prep && !s.mine.prep.ready) {
+        const k = `p${r.no}:${r.hand}`; if (ch.k2 === k) return; ch.k2 = k;
+        const opp = r.active.find((id) => id !== ch.pid);
+        for (const c of s.mine.cards) {
+          if (c.family === "plague") ch.send({ t: "use", card: c.iid, face: 6 });
+          if (c.family === "pickpocket") ch.send({ t: "use", card: c.iid, opp });
+          if (c.family === "devil") ch.send({ t: "use", card: c.iid });
+        }
+        setTimeout(() => ch.send({ t: "ready" }), 200);
+      }
+      if (s.phase === "bid" && r.turn === ch.pid) {
+        const k = `b${r.no}:${r.hand}:${r.bids.length}:${r.events?.length}`; if (ch.k3 === k) return; ch.k3 = k;
+        const rev = s.mine?.cards.find((c) => c.family === "reverse");
+        if (rev && r.bid && r.bid.pid !== ch.pid && r.active.length >= 3 && !(r.bid.q >= r.total && r.bid.f >= 6)) { seen.add("REVERSE-SENT"); return ch.send({ t: "use", card: rev.iid }); }
+        if (r.bid && r.bid.pid !== ch.pid && r.bid.q > r.total / 3) ch.send({ t: "bluff" });
+        else ch.send({ t: "bid", q: r.bid ? (r.bid.q + 1 <= r.total ? r.bid.q + 1 : r.bid.q) : 1, f: r.bid ? (r.bid.q + 1 <= r.total ? r.bid.f : r.bid.f + 1) : 6 });
+      }
+    };
+    await ch.until(() => ch.state.phase === "final", 240000);
+    assert.ok(drafted > 0, "chaos drafts happened");
+    assert.ok(!ch.errors.some((e) => e.code === "server"), "no server errors");
+    console.log(`✓ Pure Chaos cards: ${drafted} drafts, seen: ${[...seen].join(", ") || "none"}; game finished`);
+    ch.ws.close();
+  }
 
   // ---- time's up: the clock plays for an idle player ----
   await settings({ timers: { turnSeconds: 2 } });

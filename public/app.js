@@ -2,9 +2,9 @@
 // this file only renders state and sends player actions.
 
 // Must match src/build.ts. A different server build makes the page reload itself.
-const BUILD = "2026-12-19.11";
+const BUILD = "2026-12-19.12";
 
-import * as Fx from "/fx.js?v=2026-12-19.11";
+import * as Fx from "/fx.js?v=2026-12-19.12";
 // Sin Radio lives on sinlash (one playlist for all the games).
 Fx.setRadio("https://sinlash.sinalma-official.workers.dev/audio/radio.json");
 
@@ -466,6 +466,12 @@ function bidBadge(b, { big = false } = {}) {
     h("span", { class: "bid__main" }, h("span", { class: "bid__q" }, `${b.q} ×`), dieEl(b.f, p?.style ?? 0, "die--bid"), h("span", { class: "bid__f" }, faceWord(b.f, b.q))));
 }
 
+// Pure Chaos cards played this hand: on show for the whole table.
+function chaosEvents() {
+  const ev = rnd()?.events ?? [];
+  if (!ev.length) return null;
+  return h("ul", { class: "chaosev" }, ev.slice(-2).map((e) => h("li", {}, e.text)));
+}
 function historyEl(limit = 6) {
   const r = rnd();
   const list = r.bids.slice(0, -1).slice(-limit).reverse();
@@ -735,7 +741,7 @@ function renderPrep() {
   if (ui.prep?.key !== key) ui.prep = { key, die: null };
   const pp = ui.prep;
   const opps = r.active.filter((id) => id !== state.me);
-  const cards = (mine.cards ?? []).filter((c) => c.category === "consumable" || (c.info && c.target));
+  const cards = (mine.cards ?? []).filter((c) => (c.category === "consumable" && !c.trigger && !c.onTurn) || (c.info && c.target));
   const dice = state.myDice || [];
   const style = me()?.style ?? 0;
   const box = h("section", { class: "screen prep" }, head);
@@ -759,6 +765,14 @@ function renderPrep() {
     } else if (c.family === "census") {
       body.push(facePick(pp.census, (f) => { pp.census = f; redrawPrep(); }));
       act = h("button", { class: "btn btn--small prep__btn", disabled: !pp.census, onclick: () => { Fx.fx("gain"); send({ t: "use", card: c.iid, face: pp.census }); } }, "Count them");
+    } else if (c.family === "plague") {
+      body.push(facePick(pp.plague, (f) => { pp.plague = f; redrawPrep(); }));
+      act = h("button", { class: "btn btn--small prep__btn", disabled: !pp.plague, onclick: () => { Fx.fx("lose"); send({ t: "use", card: c.iid, face: pp.plague }); } }, "Spread it");
+    } else if (c.family === "pickpocket") {
+      body.push(oppPick(c, pp.pick, (id) => { pp.pick = id; redrawPrep(); }));
+      act = h("button", { class: "btn btn--small prep__btn", disabled: !pp.pick, onclick: () => { Fx.fx("gain"); send({ t: "use", card: c.iid, opp: pp.pick }); } }, "Steal");
+    } else if (c.family === "devil") {
+      act = h("button", { class: "btn btn--small prep__btn", onclick: () => { Fx.fx("soul"); send({ t: "use", card: c.iid }); } }, "Sell your soul");
     } else if (c.family === "oracle") {
       body.push(oppPick(c, pp.oracle, (id) => { pp.oracle = id; redrawPrep(); }, 2));
       act = h("button", { class: "btn btn--small prep__btn", disabled: !pp.oracle, onclick: () => { Fx.fx("gain"); send({ t: "use", card: c.iid, opp: pp.oracle }); } }, "Look");
@@ -952,7 +966,13 @@ function bidPicker() {
           dieEl(f, me()?.style ?? 0, "die--sm"));
       })),
       h("button", { class: "btn btn--bid", disabled: !ok, onclick: () => { Fx.fx("bid"); send({ t: "bid", q: pk.q, f: pk.f }); } }, `Bid ${pk.q} × ${faceWord(pk.f, pk.q)}`),
-      cur ? h("div", { class: "calls" },
+      (() => {
+        const rev = (state.mine?.cards ?? []).find((c) => c.family === "reverse");
+        if (!rev || !cur || cur.pid === state.me || r.active.length < 3) return null;
+        return h("button", { class: "btn btn--ghost btn--reverse", onclick: () => { Fx.fx("select"); send({ t: "use", card: rev.iid }); } }, "🔁 Reverse: ", nameOf(cur.pid), " raises own bid");
+      })(),
+      cur && cur.pid === state.me ? h("p", { class: "own-bid" }, "Reversed! Raise your own bid.") : null,
+      cur && cur.pid !== state.me ? h("div", { class: "calls" },
         h("button", { class: "btn btn--call btn--bluff", onclick: () => { Fx.fx("call"); send({ t: "bluff" }); } }, "Bluff!"),
         h("button", { class: "btn btn--call btn--exact", onclick: () => { Fx.fx("call"); send({ t: "exactly" }); } }, "Exactly!", exactBonus(cur.q, total))) : null,
     ].filter(Boolean));
@@ -982,6 +1002,7 @@ function renderBid() {
     h("div", { class: "card bid-card" },
       bidBadge(r.bid, { big: true }),
       h("p", { class: "muted bid-card__hint" }, `${r.total} dice on the table · ones are wild`),
+      chaosEvents(),
       historyEl()),
     myTurn
       ? h("div", { class: "card card--pink turn-card" },
@@ -1030,11 +1051,14 @@ function revealBlock({ tv = false } = {}) {
       h("p", { class: "verdict__t" }, verdict.title),
       h("p", { class: "verdict__sub" }, verdict.sub),
       sh.bonus ? h("p", { class: "verdict__bonus" }, `Bonus card for ${nameOf(sh.caller)}: ${stars(sh.bonus)} or better`) : null,
-      sh.out ? h("p", { class: "verdict__out" }, `${nameOf(sh.out)} is out!${state.setup.party && rnd().sips?.[sh.out] ? " Take a sip." : ""}`) : null),
+      sh.out ? h("p", { class: "verdict__out" }, `${nameOf(sh.out)} is out!${state.setup.party && rnd().sips?.[sh.out] ? " Take a sip." : ""}`) : null,
+      sh.harvest ? h("p", { class: "verdict__bonus" }, `Soul Harvest: ${nameOf(sh.claimedBy)} reaps two dice.`) : null),
   );
 }
 function verdictText(sh) {
   if (sh.kind === "bluff") {
+    if (sh.ricochet) return { title: "Ricochet!", sub: `Caught lying, but ${nameOf(sh.ricochet.from)}'s card bounced it: ${nameOf(sh.loser)} loses the die.` };
+    if (sh.doubled) return { title: "Double down!", sub: `The bid holds and ${nameOf(sh.loser)} loses TWO dice.` };
     return sh.correct
       ? { title: "The bid holds.", sub: `${nameOf(sh.loser)} called it wrong and loses a die.` }
       : { title: "Caught lying!", sub: `${nameOf(sh.loser)} loses a die.` };
@@ -1281,6 +1305,7 @@ function pGame() {
     rolling ? h("p", { class: "pres__headline" }, "Shake your cups!") : bidBadge(r.bid, { big: true }),
     h("p", { class: "pgame__meta" }, `${r.total} dice on the table · ones are wild`),
     rolling ? null : h("p", { class: "pgame__turn" }, h("b", {}, nameOf(r.turn)), r.bid ? ": raise, BLUFF or EXACTLY?" : " opens the bidding"),
+    chaosEvents(),
     rolling ? null : historyEl(3),
   ], { rolling }));
 }
@@ -1416,8 +1441,8 @@ function keyFor(s) {
   const r = s.round;
   const base = `${s.phase}:${s.gameNo}:${s.roundNo}:${r?.hand ?? 0}`;
   if (s.phase === "lobby") return base + ":" + JSON.stringify(s.players.map((x) => [x.id, x.connected, x.name, x.avatar, x.style])) + JSON.stringify(s.setup) + s.hostId + ":" + (s.screens || 0) + ":" + s.me;
-  if (s.phase === "bid") return base + `:${r.bids.length}:${r.turn}:${s.hostId}:` + JSON.stringify(s.players.map((x) => [x.id, x.connected, x.dice])) + JSON.stringify(s.mine?.intel ?? null);
-  if (s.phase === "prep") return base + ":" + JSON.stringify(r.prep) + JSON.stringify(s.myDice) + JSON.stringify(s.mine?.cards?.map((c) => [c.iid, c.opp, c.face])) + JSON.stringify(s.mine?.intel ?? null) + JSON.stringify(s.mine?.prep ?? null) + s.mine?.ghost;
+  if (s.phase === "bid") return base + `:${r.bids.length}:${r.turn}:${s.hostId}:${r.events?.length ?? 0}:` + JSON.stringify(s.players.map((x) => [x.id, x.connected, x.dice])) + JSON.stringify(s.mine?.intel ?? null);
+  if (s.phase === "prep") return base + `:${r.events?.length ?? 0}:` + JSON.stringify(r.prep) + JSON.stringify(s.myDice) + JSON.stringify(s.mine?.cards?.map((c) => [c.iid, c.opp, c.face])) + JSON.stringify(s.mine?.intel ?? null) + JSON.stringify(s.mine?.prep ?? null) + s.mine?.ghost;
   if (s.phase === "draft") return base + ":" + JSON.stringify(r.draft) + ":" + JSON.stringify(s.mine?.offer ? [s.mine.offer.done, s.mine.offer.chose] : null) + ":" + JSON.stringify(s.mine?.cards?.map((c) => c.iid));
   return base + ":" + s.hostId + ":" + JSON.stringify(s.players.map((x) => [x.id, x.connected, x.dice, x.pts]));
 }

@@ -35,7 +35,7 @@ export const DEFAULT_SETTINGS: Settings = {
   cards: {
     permanentSlots: 2, consumableSlots: 1, curseSlots: 1, curseHands: 2, curseCooldown: 2, draftEvery: 1, draftSeconds: 20, prepSeconds: 12,
     exactlyBonus: [30, 15, 5],
-    families: Array(24).fill(1),
+    families: Array(33).fill(1), // = FAMILIES.length in cards.ts (24 classic + 9 Pure Chaos)
     curseCurve: [0, 1, 2, 4, 8, 15, 30, 55, 90],
     // Phil 2026-12-19: even at equal dice a wild card must always be possible.
     powerRarity: [[5, 10, 25, 30, 30], [20, 25, 28, 17, 10], [40, 27, 18, 10, 5], [60, 22, 11, 5, 2], [75, 15, 6, 3, 1]],
@@ -63,6 +63,9 @@ export class Config extends DurableObject<Env> {
     // Saved before the rarity update with the old, too careful default: take the new default.
     // Phil 2026-12-19: start with six dice. Settings saved with the old five move up once; later admin changes stay.
     if (saved && !(await this.ctx.storage.get("six"))) { if (saved.dice?.start === 5) saved.dice.start = 6; await this.ctx.storage.put("six", true); await this.ctx.storage.put("settings", saved); }
+    // New card families get appended: older saved switches keep theirs, the new ones start on.
+    if (saved?.cards?.families && saved.cards.families.length < DEFAULT_SETTINGS.cards.families.length)
+      saved.cards.families = [...saved.cards.families, ...Array(DEFAULT_SETTINGS.cards.families.length - saved.cards.families.length).fill(1)];
     if (saved?.cards?.powerRarity && JSON.stringify(saved.cards.powerRarity) === JSON.stringify(OLD_POWER_RARITY)) saved.cards.powerRarity = DEFAULT_SETTINGS.cards.powerRarity;
     return merge(DEFAULT_SETTINGS, saved ?? {});
   }

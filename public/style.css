@@ -1020,3 +1020,9 @@ body.is-chaos .oseat.is-turn .oseat__pill { background: var(--cyan); border-colo
 /* The oval brings its own table: the felt behind it stays plain (no arc lettering peeking out). */
 body.is-present[data-bg="game"] .bg__felt::before { background: radial-gradient(80% 70% at 50% 45%, #8a0252, #4e0130 80%); }
 .peek .pc { width: min(62vw, 230px); }
+/* Pure Chaos cards: what happened at the table this hand */
+.chaosev { list-style: none; margin: 4px 0 0; padding: 0; display: grid; gap: 4px; }
+.chaosev li { font-size: 13px; font-weight: 700; color: #fff; padding: 5px 10px; border-radius: 8px; background: linear-gradient(90deg, rgba(252, 4, 140, 0.35), rgba(0, 224, 255, 0.25)); border: 1px solid rgba(255, 255, 255, 0.2); animation: in 0.4s var(--pop) both; }
+.oval .chaosev li { font-size: calc(var(--u) * 1.8); padding: calc(var(--u) * 0.6) calc(var(--u) * 1.4); background: #121212; border-color: var(--cyan); box-shadow: 0 0 calc(var(--u) * 2) rgba(0, 224, 255, 0.5); }
+.btn--reverse { width: 100%; margin-top: 8px; border-color: var(--cyan); color: var(--cyan); }
+.own-bid { margin: 8px 0 0; text-align: center; font-family: var(--pixel); font-size: 10px; color: var(--cyan); text-transform: uppercase; animation: neon 1.6s steps(1) infinite; }
