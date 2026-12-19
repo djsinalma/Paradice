@@ -1,4 +1,4 @@
-/* Sin Alma game FX: Sin Radio boombox + panel, scratch card, swipe card. Shared by all games (keep identical). */
+/* Sin Alma game FX: Sin Radio boombox (big screen) + radio pill (phones) + panel, scratch card, swipe card. Part of the Sin Alma Game Kit: edit it there. */
 .fx { position: fixed; z-index: 60; left: max(12px, env(safe-area-inset-left)); bottom: calc(14px + env(safe-area-inset-bottom)); display: flex; flex-direction: column; align-items: flex-start; gap: 8px; pointer-events: none; }
 .fx > * { pointer-events: auto; }
 body:has(.sticky-cta) .fx { bottom: calc(86px + env(safe-area-inset-bottom)); }
@@ -123,3 +123,19 @@ body.is-present .fx-unlock { font-size: max(11px, 1.6vmin); padding: 1.6vmin 2.2
   body:not(.is-present) .app { padding-top: calc(68px + env(safe-area-inset-top)); }
   body:not(.is-present).is-home .screen { min-height: calc(100svh - 92px - env(safe-area-inset-top) - env(safe-area-inset-bottom)); }
 }
+
+/* ---- Kit v2: phones get a glass radio pill (top right), the boombox stays on the big screen ---- */
+.fx-pill { position: fixed; z-index: 61; top: calc(12px + env(safe-area-inset-top)); right: max(12px, env(safe-area-inset-right)); display: inline-flex; align-items: center; gap: 8px; max-width: 46vw; height: 34px; padding: 0 14px 0 12px; border-radius: 999px; border: 1px solid rgba(255, 255, 255, .14); background: rgba(12, 10, 14, .55); -webkit-backdrop-filter: blur(12px) saturate(1.3); backdrop-filter: blur(12px) saturate(1.3); color: #fff; font: 600 13px/1 var(--ui, sans-serif); cursor: pointer; box-shadow: 0 6px 18px rgba(0, 0, 0, .3); transition: transform .25s var(--spring, ease), background .2s; -webkit-tap-highlight-color: transparent; }
+.fx-pill:active { transform: scale(.94); }
+.fx-pill:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+.fx-pill__dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--pink, #fc048c); box-shadow: 0 0 8px var(--pink, #fc048c); }
+.fx-pill.is-playing .fx-pill__dot { animation: fx-pulse 1.6s ease-in-out infinite; }
+.fx-pill.is-off .fx-pill__dot { background: #5a5a5a; box-shadow: none; }
+.fx-pill__txt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@keyframes fx-pulse { 50% { opacity: .35; } }
+body:not(.is-present) .fx-bb { display: none; }
+body:not(.is-present) .fx { top: calc(54px + env(safe-area-inset-top)); bottom: auto; left: auto; right: max(12px, env(safe-area-inset-right)); align-items: flex-end; }
+body:not(.is-present):has(.sticky-cta) .fx { bottom: auto; }
+body.is-present .fx-pill { display: none; }
+.fx-panel { background: rgba(18, 14, 20, .86); -webkit-backdrop-filter: blur(18px) saturate(1.3); backdrop-filter: blur(18px) saturate(1.3); border: 1px solid rgba(255, 255, 255, .12); border-radius: 20px; box-shadow: inset 0 1px 0 rgba(255, 255, 255, .08), 0 16px 40px rgba(0, 0, 0, .5); }
+@media (prefers-reduced-motion: reduce) { .fx-pill.is-playing .fx-pill__dot { animation: none; } }
