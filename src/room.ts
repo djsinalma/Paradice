@@ -251,6 +251,8 @@ export class Room extends DurableObject<Env> {
     const me = s.players[pid];
 
     switch (msg.t) {
+      case "react":
+        return this.onReact(pid, msg.e);
       case "start":
         if (!isHost) return this.sendError(ws, "not_host", "Only the host can start.");
         return this.startGame(ws);
@@ -386,6 +388,22 @@ export class Room extends DurableObject<Env> {
     ws.serializeAttachment({ pid: player.id });
     ws.send(JSON.stringify({ t: "welcome", pid: player.id, token: player.token, code: s.code, build: BUILD }));
     await this.commit();
+  }
+
+  // Live reactions: a phone throws an emoji onto the big screen. Not game state: nothing is saved,
+  // only Presentation Mode screens get it. One per player every 400 ms.
+  private reactAt = new Map<string, number>();
+  onReact(pid: string, e: unknown) {
+    const i = Number(e);
+    if (!Number.isInteger(i) || i < 0 || i > 5) return;
+    const now = Date.now();
+    if (now - (this.reactAt.get(pid) ?? 0) < 400) return;
+    this.reactAt.set(pid, now);
+    const out = JSON.stringify({ t: "react", pid, e: i });
+    for (const ws of this.ctx.getWebSockets()) {
+      if (ws.readyState !== WebSocket.OPEN || !(ws.deserializeAttachment() as any)?.screen) continue;
+      try { ws.send(out); } catch { /* closing */ }
+    }
   }
 
   // Presentation Mode: a big screen (TV, beamer) that watches the table without playing.
