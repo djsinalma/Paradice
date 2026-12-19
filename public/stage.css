@@ -1,0 +1,112 @@
+/* TV as a stage (Presentation Mode only). Shared by all Sin Alma games; see stage.js. */
+.stg { display: none; }
+body.is-present .stg { display: block; position: fixed; inset: 0; z-index: 40; pointer-events: none; overflow: hidden; --beat: 0; }
+body.is-present .stg--rig { z-index: 0; }
+body.is-present .app { position: relative; z-index: 1; }
+
+/* ---- stage lights: three beams from the rig, pumping with the bass ---- */
+.stg-lights { position: absolute; inset: 0; mix-blend-mode: screen; opacity: 0; transition: opacity 0.8s ease; }
+.stg[data-mood="sweep"] .stg-lights { opacity: calc(0.35 + var(--beat) * 0.45); }
+.stg[data-mood="spot"] .stg-lights, .stg[data-mood="party"] .stg-lights { opacity: calc(0.6 + var(--beat) * 0.4); }
+.stg-beam { position: absolute; top: -12vh; width: 46vmin; height: 135vh; transform-origin: 50% 0;
+  background: linear-gradient(180deg, rgba(252, 4, 140, 0.55), rgba(252, 4, 140, 0.12) 55%, transparent 85%);
+  clip-path: polygon(46% 0, 54% 0, 100% 100%, 0 100%); filter: blur(1.4vmin); }
+.stg-beam--l { left: 4vw; animation: stg-sweepL 9s ease-in-out infinite alternate; }
+.stg-beam--r { right: 4vw; background: linear-gradient(180deg, rgba(0, 224, 255, 0.45), rgba(0, 224, 255, 0.1) 55%, transparent 85%); animation: stg-sweepR 11s ease-in-out infinite alternate; }
+.stg-beam--c { left: calc(50% - 23vmin); opacity: 0; transition: opacity 0.6s ease; background: linear-gradient(180deg, rgba(255, 255, 255, 0.55), rgba(255, 216, 74, 0.14) 60%, transparent 90%); }
+@keyframes stg-sweepL { from { transform: rotate(-32deg); } to { transform: rotate(10deg); } }
+@keyframes stg-sweepR { from { transform: rotate(30deg); } to { transform: rotate(-12deg); } }
+/* a reveal: both beams snap onto the center, white follow-spot from above */
+.stg[data-mood="spot"] .stg-beam--l { animation: none; transform: rotate(-17deg); transition: transform 0.5s cubic-bezier(.2, .9, .3, 1.2); }
+.stg[data-mood="spot"] .stg-beam--r { animation: none; transform: rotate(17deg); transition: transform 0.5s cubic-bezier(.2, .9, .3, 1.2); }
+.stg[data-mood="spot"] .stg-beam--c, .stg[data-mood="party"] .stg-beam--c { opacity: 0.8; }
+.stg[data-mood="party"] .stg-beam--l { animation-duration: 2.2s; }
+.stg[data-mood="party"] .stg-beam--r { animation-duration: 2.6s; }
+
+/* ---- the camera ---- */
+.cam { transform-origin: 50% 45%; }
+.cam--dolly { animation: stg-dolly 1.1s cubic-bezier(.16, .84, .3, 1) both !important; }
+.cam--pan { animation: stg-pan 0.8s cubic-bezier(.2, .8, .25, 1) both !important; }
+.cam--crash { animation: stg-crash 0.9s cubic-bezier(.2, .9, .3, 1) both !important; }
+.cam--crane { animation: stg-crane 1.2s cubic-bezier(.16, .84, .3, 1) both !important; }
+.cam--whip { animation: stg-whip 0.55s cubic-bezier(.3, .7, .2, 1) both !important; }
+@keyframes stg-dolly { from { transform: scale(0.72) translateZ(0); filter: blur(1.2vmin) brightness(0.6); opacity: 0; } 60% { filter: none; opacity: 1; } }
+@keyframes stg-pan { from { transform: translateX(28vw) rotateY(-14deg) scale(1.04); opacity: 0; filter: blur(0.8vmin); } }
+@keyframes stg-crash { 0% { transform: scale(1.5) rotate(-1.5deg); opacity: 0; filter: blur(1vmin); } 30% { transform: scale(0.97) rotate(0.6deg); opacity: 1; filter: none; }
+  45% { transform: scale(1.02) translate(0.8vmin, -0.6vmin) rotate(-0.4deg); } 60% { transform: scale(1) translate(-0.6vmin, 0.4vmin); } 75% { transform: translate(0.3vmin, 0); } 100% { transform: none; } }
+@keyframes stg-crane { from { transform: translateY(-22vh) scale(1.12); opacity: 0; filter: blur(1vmin); } }
+@keyframes stg-whip { from { transform: translateX(-40vw) skewX(-8deg); opacity: 0; filter: blur(2vmin); } }
+/* keep the inner pop-in animations of each game running under the camera move */
+.pres.cam { perspective: 120vmin; }
+
+/* slow drift on the backdrop, and a push-in while the countdown runs out */
+body.is-present:not(.is-present-lobby) .bg { animation: stg-drift 40s ease-in-out infinite alternate; }
+@keyframes stg-drift { from { transform: scale(1.04) translate(-1%, 0.5%); } to { transform: scale(1.12) translate(1.5%, -1%); } }
+body.is-present .app { transition: transform 5s cubic-bezier(.4, 0, .6, 1); }
+body.stg-tense.is-present .app { transform: scale(1.035); }
+body.stg-tense.is-present .stg::after { content: ""; position: absolute; inset: 0; box-shadow: inset 0 0 18vmin rgba(252, 4, 140, calc(0.25 + var(--beat) * 0.3)); animation: stg-heart 0.5s ease-in-out infinite alternate; }
+@keyframes stg-heart { to { opacity: 0.45; } }
+
+/* white/pink flash on a cut */
+.stg-flash { position: absolute; inset: 0; opacity: 0; background: #fff; }
+.stg-flash[data-c="pink"] { background: radial-gradient(circle at 50% 45%, #fff, #fc048c 70%); }
+.stg-flash.is-on { animation: stg-flash 0.6s ease-out both; }
+@keyframes stg-flash { from { opacity: 0.85; } to { opacity: 0; } }
+
+/* ---- live reactions from the phones ---- */
+.stg-lane { position: absolute; left: 0; right: 0; bottom: 0; height: 100%; }
+.stg-bubble { position: absolute; bottom: -12vmin; display: flex; align-items: center; gap: 0.6vmin; padding: 0.5vmin 1.2vmin 0.5vmin 0.5vmin; border-radius: 99px;
+  background: rgba(18, 18, 18, 0.78); border: 0.25vmin solid rgba(252, 4, 140, 0.7); box-shadow: 0 0 2vmin rgba(252, 4, 140, 0.4);
+  animation: stg-rise 3.8s cubic-bezier(.3, .6, .4, 1) forwards; }
+.stg-bubble img { width: 5.2vmin; height: 5.2vmin; border-radius: 50%; object-fit: cover; }
+.stg-bubble__e { font-size: 5vmin; line-height: 1; }
+@keyframes stg-rise { 0% { transform: translateY(0) scale(0.4); opacity: 0; } 12% { transform: translateY(-10vh) scale(1.08); opacity: 1; }
+  70% { opacity: 1; } 100% { transform: translate(var(--drift), -78vh) rotate(var(--rot)) scale(0.85); opacity: 0; } }
+.stg-combo { position: absolute; left: 17%; top: 74%; transform: translate(-50%, -50%); font-family: var(--pixel, monospace); font-size: 7vmin; color: #fff; opacity: 0; white-space: nowrap;
+  text-shadow: 0 0 4vmin #fc048c, 0.6vmin 0.6vmin 0 #000; }
+.stg-combo.is-on { animation: stg-combo 1.3s cubic-bezier(.2, .9, .3, 1.3) both; }
+@keyframes stg-combo { 0% { opacity: 0; transform: translate(-50%, -50%) scale(0.3) rotate(-20deg); } 25% { opacity: 1; transform: translate(-50%, -50%) scale(1.15) rotate(-4deg); }
+  70% { opacity: 1; transform: translate(-50%, -50%) scale(1) rotate(-8deg); } 100% { opacity: 0; transform: translate(-50%, -60%) scale(1.3); } }
+
+/* ---- highlight reel ("moments of the night") ---- */
+.stg-reel { height: 100%; display: flex; flex-direction: column; padding: 3vmin 4.5vmin 3.5vmin; gap: 2vmin; position: relative; z-index: 1; }
+.stg-reel::before { content: ""; position: fixed; inset: 0; z-index: -1; background: radial-gradient(ellipse at 50% 40%, rgba(18, 18, 18, 0.35), rgba(18, 18, 18, 0.88) 75%); }
+.stg-reel__head { display: flex; align-items: center; gap: 2vmin; }
+.stg-reel__tag { font-family: var(--pixel, monospace); font-size: 1.8vmin; color: #ff3b3b; letter-spacing: 0.15em; text-transform: uppercase; animation: blink 1s steps(2) infinite; }
+.stg-reel__brand { font-family: var(--pixel, monospace); font-size: 1.6vmin; color: #a9a9a9; text-transform: uppercase; letter-spacing: 0.1em; }
+.stg-reel__film { flex: 1; min-height: 0; display: grid; place-items: center; }
+.stg-reel__dots { display: flex; justify-content: center; gap: 1vmin; }
+.stg-reel__dots i { width: 5vmin; height: 0.8vmin; border-radius: 99px; background: rgba(255, 255, 255, 0.18); }
+.stg-reel__dots i.on { background: #fc048c; box-shadow: 0 0 1.5vmin #fc048c; }
+.stg-shot { display: flex; flex-direction: column; align-items: center; text-align: center; gap: 2.2vmin; max-width: 88vw; }
+.stg-shot__eyebrow { font-family: var(--pixel, monospace); font-size: 2.2vmin; color: #fc048c; text-transform: uppercase; letter-spacing: 0.12em; }
+.stg-shot__sub { font-family: var(--pixel, monospace); font-size: 1.6vmin; color: #a9a9a9; text-transform: uppercase; letter-spacing: 0.1em; margin-top: -1vmin; }
+.stg-shot__title { font-family: var(--display); font-size: 8vmin; line-height: 1; margin: 0; color: #fff; text-transform: lowercase; transform: skewX(var(--skew, -6deg));
+  text-shadow: 0 0 3vmin rgba(252, 4, 140, 0.55), 0.4vmin 0.4vmin 0 #000; }
+.stg-shot__text { font-size: 3.6vmin; line-height: 1.25; margin: 0; max-width: 70ch; color: #f0f0f0; font-weight: 700; }
+.stg-shot__people { display: flex; flex-wrap: wrap; justify-content: center; gap: 2.4vmin; }
+.stg-shot__p { margin: 0; display: grid; justify-items: center; gap: 0.8vmin; animation: pop 0.5s cubic-bezier(.2, .9, .3, 1.3) both; }
+.stg-shot__p img { width: 13vmin; height: 13vmin; border-radius: 50%; object-fit: cover; border: 0.5vmin solid #fc048c; box-shadow: 0 0 3vmin rgba(252, 4, 140, 0.5); background: #1b1b1b; }
+.stg-shot__p figcaption { font-weight: 700; font-size: 2.2vmin; }
+.stg-shot__rx { display: flex; gap: 1.4vmin; }
+.stg-shot__rx span { font-size: 3vmin; padding: 0.6vmin 1.6vmin; border-radius: 99px; background: rgba(18, 18, 18, 0.8); border: 1px solid rgba(255, 255, 255, 0.15); font-family: var(--pixel, monospace); }
+.stg-shot--best .stg-shot__eyebrow { font-size: 3vmin; color: #ffd84a; text-shadow: 0 0 2vmin rgba(255, 216, 74, 0.6); }
+.stg-shot--best .stg-shot__title { font-size: 10vmin; }
+.stg-shot__title.is-long { font-size: 5.4vmin; text-transform: none; max-width: 80vw; line-height: 1.15; }
+.stg-shot--best .stg-shot__title.is-long { font-size: 6.4vmin; }
+.stg-shot--best .stg-shot__p img { width: 17vmin; height: 17vmin; border-color: #ffd84a; box-shadow: 0 0 5vmin rgba(255, 216, 74, 0.5); }
+
+/* ---- phone: reaction strip (only shown while a TV is connected) ---- */
+.react-bar { display: grid; gap: 6px; justify-items: center; margin-top: 6px; }
+.react-bar__lbl { font-family: var(--pixel, monospace); font-size: 9px; color: #8a8a8a; text-transform: uppercase; letter-spacing: 0.1em; }
+.react-bar__row { display: flex; gap: 6px; padding: 5px; border-radius: 99px; background: rgba(18, 18, 18, 0.72); border: 1px solid rgba(255, 255, 255, 0.12); }
+.react-bar__btn { width: 42px; height: 42px; border-radius: 50%; border: 0; background: rgba(255, 255, 255, 0.06); font-size: 22px; line-height: 1; cursor: pointer; touch-action: manipulation; }
+.react-bar__btn:active { background: rgba(252, 4, 140, 0.35); }
+.react-bar__btn.is-pop { animation: stg-tap 0.35s cubic-bezier(.2, .9, .3, 1.5); }
+@keyframes stg-tap { 40% { transform: scale(1.35) translateY(-4px); } }
+
+@media (prefers-reduced-motion: reduce) {
+  .stg-beam, body.is-present .bg { animation: none !important; }
+  .stg-bubble { animation-duration: 2.5s !important; }
+  body.is-present .app { transition: none; }
+}

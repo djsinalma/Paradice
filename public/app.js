@@ -2,9 +2,10 @@
 // this file only renders state and sends player actions.
 
 // Must match src/build.ts. A different server build makes the page reload itself.
-const BUILD = "2026-12-19.11";
+const BUILD = "2026-12-19.12";
 
-import * as Fx from "/fx.js?v=2026-12-19.11";
+import * as Fx from "/fx.js?v=2026-12-19.12";
+import * as Stage from "/stage.js?v=2026-12-19.12";
 // Sin Radio lives on sinlash (one playlist for all the games).
 Fx.setRadio("https://sinlash.sinalma-official.workers.dev/audio/radio.json");
 
@@ -191,9 +192,11 @@ function connect() {
       clockOffset = msg.serverNow - Date.now();
       const prev = state;
       state = msg;
+      if (state.screen) stageOnState(prev, state);
       render(prev);
       fxOnState(prev, state);
     }
+    else if (msg.t === "react") stageOnReact(msg);
     else if (msg.t === "error") {
       if (msg.code === "no_room" || msg.code === "full") { leave(); toast(msg.message, 4000); }
       else toast(msg.message);
@@ -252,6 +255,7 @@ function tick() {
     s.classList.toggle("low", n <= 10);
   });
   fxTick(Math.ceil(left / 1000));
+  if (state.screen) Stage.tense(["bid"].includes(state.phase) && left > 0 && left <= 5500);
 }
 requestAnimationFrame(tick);
 
@@ -1302,6 +1306,8 @@ function pRoundEnd() {
       state.totalRounds > 1 ? h("div", { class: "pres__aside" }, h("span", { class: "pres__h" }, "championship"), standingsEl({ tv: true })) : null));
 }
 function pFinal() {
+  const reel = stageReel();
+  if (reel) return reel;
   if (ui.confettiGame !== state.gameNo) { ui.confettiGame = state.gameNo; setTimeout(confetti, 200); }
   return pFrame("final",
     h("div", { class: "pres__cols" },
@@ -1327,7 +1333,9 @@ function renderPresent(prev) {
   const view = { lobby: pLobby, roll: pGame, prep: pPrep, draft: pDraft, bid: pGame, reveal: pReveal, roundEnd: pRoundEnd, final: pFinal }[state.phase];
   const el = view();
   if (samePhase) el.classList.add("no-anim");
+  if (!samePhase) stageCut(el);
   $app.replaceChildren(el);
+  el.start?.();
   afterRender(prev);
 }
 
@@ -1440,6 +1448,8 @@ function render(prev) {
   const view = { lobby: renderLobby, roll: renderRoll, prep: renderPrep, draft: renderDraft, bid: renderBid, reveal: renderReveal, roundEnd: renderRoundEnd, final: renderFinal }[state.phase];
   const el = view();
   if (prevPhase === newPhase) el.classList.add("no-anim");
+  // A TV is watching: phones get a reaction strip that throws emojis onto the big screen.
+  if (state.screens && state.phase !== "lobby") el.append(Stage.reactBar((e) => send({ t: "react", e })));
   $app.replaceChildren(el);
   if (prevPhase !== newPhase) window.scrollTo({ top: 0 });
   afterRender(prev);
@@ -1450,6 +1460,7 @@ const bootCode = (params.get("room") || "").toUpperCase();
 const presentCode = (params.get("present") || "").toUpperCase().replace(/[^A-Z]/g, "");
 const saved = bootCode && loadSession(bootCode);
 Fx.mount();
+Stage.mount({ level: Fx.level });
 Fx.autoTap();
 if (presentCode.length === 4) startPresent(presentCode);
 else if (params.has("present")) renderPresentSetup();
@@ -1458,3 +1469,64 @@ setInterval(() => { if (ws?.readyState === 1) ws.send(JSON.stringify({ t: "ping"
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible" && session && wantSocket && (!ws || ws.readyState >= 2)) { retry = 0; connect(); }
 });
+
+// ---- TV stage (camera, lights, live reactions, moments of the night; see stage.js) ------
+// stageMove(), stageOnState() and STAGE_GAME are this game's part; the rest is the same in every game.
+const stagePlayer = (id) => state.players.find((p) => p.id === id);
+const stageWho = (ids, s = state) => ids.map((id) => s.players.find((p) => p.id === id)).filter(Boolean).map((p) => ({ name: p.name, avatar: p.avatar }));
+function stageCut(el) {
+  const [move, flash, mood] = stageMove();
+  Stage.mood(mood);
+  if (move && !el.classList.contains("stg-reel")) Stage.cut(el, move, { flash });
+}
+function stageNight() {
+  const key = `${STAGE_GAME}:${state.code}:${state.gameNo}`;
+  if (ui.night?.key !== key) ui.night = Stage.night(key);
+  return ui.night;
+}
+function stageOnReact(msg) {
+  if (!state?.screen) return;
+  Stage.react(stagePlayer(msg.pid), msg.e, avSrc);
+  if (state.phase !== "lobby") stageNight().react(msg.e);
+  const now = Date.now();
+  if (now - (stageOnReact.at || 0) > 220) { stageOnReact.at = now; Fx.sfx("tap"); }
+}
+// Final on the TV: first the replay of the night's best moments, then the podium.
+function stageReel() {
+  const key = `${state.code}:${state.gameNo}`;
+  if (ui.reelDone === key) return null;
+  if (ui.reel?.key === key) return ui.reel;
+  const night = stageNight();
+  const best = night.reel(3).filter((m) => m.kind !== "pending");
+  if (!best.length) { ui.reelDone = key; return null; }
+  ui.reel = Stage.reel(best, { avatarSrc: avSrc, brand: STAGE_BRAND, onDone: () => { ui.reelDone = key; ui.reel = null; screenKey = ""; render(); } });
+  ui.reel.key = key;
+  return ui.reel;
+}
+const STAGE_GAME = "paradice";
+const STAGE_BRAND = "paradice · tonight";
+function stageMove() {
+  const ph = state.phase;
+  const move = { roll: "dolly", prep: "whip", draft: "pan", bid: "pan", reveal: "crash", roundEnd: "crane", final: "crane" }[ph];
+  const mood = ph === "lobby" ? "off" : ph === "reveal" ? "spot" : ph === "final" ? "party" : "sweep";
+  return [move, ph === "reveal" ? "pink" : null, mood];
+}
+// Every showdown is a moment: a liar caught, a spot-on EXACTLY, and a knockout are what people talk about later.
+function stageOnState(prev, s) {
+  const r = s.round;
+  if (!r || !["bid", "reveal"].includes(s.phase)) return;
+  const id = `${s.roundNo}:${r.hand}`;
+  const night = stageNight();
+  const eyebrow = `round ${s.roundNo} · hand ${r.hand + 1}`;
+  if (s.phase === "bid") { if (prev?.phase !== "bid" || prev?.round?.hand !== r.hand) night.moment(id, { kind: "pending", eyebrow, title: "", text: "" }); return; }
+  const sh = r.show;
+  if (!sh || (prev?.phase === "reveal" && prev?.round?.hand === r.hand)) return;
+  const bid = bidText(sh.bid);
+  const call = sh.kind === "bluff" ? "BLUFF" : "EXACTLY";
+  const text = `${nameOf(sh.caller)} called ${call} on ${nameOf(sh.bidder)}'s ${bid}. There were ${sh.count}.`;
+  const out = sh.out ? ` · ${nameOf(sh.out)} is out` : "";
+  const m = sh.kind === "bluff"
+    ? sh.correct ? { kind: "holds", title: "the bid holds", people: [sh.bidder], drama: 1 } : { kind: "caught", title: `${nameOf(sh.bidder)} caught lying`, people: [sh.caller, sh.bidder], drama: 3 }
+    : sh.correct ? { kind: "exact", title: `${nameOf(sh.caller)}: spot on`, people: [sh.caller], drama: 4 } : { kind: "missed", title: "not exactly", people: [sh.caller], drama: 0 };
+  night.moment(id, { ...m, eyebrow: eyebrow + out, text, people: stageWho(m.people, s), drama: m.drama + (sh.out ? 2 : 0) });
+}
