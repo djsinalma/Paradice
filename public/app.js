@@ -2,15 +2,15 @@
 // this file only renders state and sends player actions.
 
 // Must match src/build.ts. A different server build makes the page reload itself.
-const BUILD = "2026-12-19.12";
+const BUILD = "2026-12-19.13";
 
-import * as Fx from "/fx.js?v=2026-12-19.12";
-import * as Stage from "/stage.js?v=2026-12-19.12";
+import * as Fx from "/kit/fx.js?v=2026-12-19.13";
+import { h, toast, confetti, qrSvg, keepAwake, toggleFullscreen } from "/kit/kit.js?v=2026-12-19.13";
+import * as Stage from "/kit/stage.js?v=2026-12-19.13";
 // Sin Radio lives on sinlash (one playlist for all the games).
 Fx.setRadio("https://sinlash.sinalma-official.workers.dev/audio/radio.json");
 
 const $app = document.getElementById("app");
-const $toast = document.getElementById("toast");
 const params = new URLSearchParams(location.search);
 // When embedded in the shop, the theme passes the page URL so invite links point to the shop.
 const SHARE_BASE = params.get("share") || location.origin + location.pathname;
@@ -26,18 +26,6 @@ let wantSocket = false;
 let ui = { confettiGame: null };
 
 // ---- helpers ------------------------------------------------------------------
-function h(tag, attrs = {}, ...kids) {
-  const el = document.createElement(tag);
-  for (const [k, v] of Object.entries(attrs || {})) {
-    if (v == null || v === false) continue;
-    if (k === "class") el.className = v;
-    else if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
-    else if (k === "html") el.innerHTML = v; // only ever used with static strings
-    else el.setAttribute(k, v === true ? "" : v);
-  }
-  for (const kid of kids.flat()) if (kid != null && kid !== false) el.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
-  return el;
-}
 const pad2 = (n) => String(n).padStart(2, "0");
 const me = () => state?.players.find((p) => p.id === state.me);
 const isHost = () => state && state.hostId === state.me;
@@ -156,12 +144,6 @@ const ROSTER = [
 ];
 
 
-function toast(msg, ms = 2600) {
-  $toast.textContent = msg;
-  $toast.hidden = false;
-  clearTimeout(toast.t);
-  toast.t = setTimeout(() => ($toast.hidden = true), ms);
-}
 
 function saveSession() { if (session) localStorage.setItem("pdice:" + session.code, JSON.stringify(session)); localStorage.setItem("pdice:name", session?.name || ""); }
 function loadSession(code) { try { return JSON.parse(localStorage.getItem("pdice:" + code) || "null"); } catch { return null; } }
@@ -259,20 +241,6 @@ function tick() {
 }
 requestAnimationFrame(tick);
 
-function confetti() {
-  const box = h("div", { class: "confetti", "aria-hidden": "true" });
-  const colors = ["#fc048c", "#00e0ff", "#ffffff", "#fc048c"];
-  for (let i = 0; i < 70; i++) {
-    const s = h("i");
-    s.style.left = Math.random() * 100 + "vw";
-    s.style.background = colors[i % colors.length];
-    s.style.animationDuration = 2.2 + Math.random() * 2.5 + "s";
-    s.style.animationDelay = Math.random() * 0.8 + "s";
-    box.append(s);
-  }
-  document.body.append(box);
-  setTimeout(() => box.remove(), 6000);
-}
 
 
 
@@ -306,14 +274,6 @@ function tvIcon(cls = "") { const el = h("span", { class: `tv ${cls}` }); el.inn
 const presentUrl = (code) => `${location.origin}/?present=${code}${params.get("share") ? "&share=" + encodeURIComponent(params.get("share")) : ""}`;
 const joinUrl = () => `${SHARE_BASE}${SHARE_BASE.includes("?") ? "&" : "?"}room=${state.code}`;
 const shortUrl = (u) => { try { const x = new URL(u); return (x.host + x.pathname).replace(/\/$/, ""); } catch { return u; } };
-function qrSvg(text) {
-  if (typeof qrcode !== "function") return "";
-  const qr = qrcode(0, "M"); qr.addData(text); qr.make();
-  const n = qr.getModuleCount(), q = 2;
-  let d = "";
-  for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) if (qr.isDark(r, c)) d += `M${c + q} ${r + q}h1v1h-1z`;
-  return `<svg viewBox="0 0 ${n + q * 2} ${n + q * 2}" shape-rendering="crispEdges" role="img" aria-label="QR code to join"><rect width="100%" height="100%" fill="#fff"/><path d="${d}" fill="#121212"/></svg>`;
-}
 
 // Chip in the phone lobby: open the room on a TV, and see whether a screen is connected.
 function presentChip() {
@@ -363,14 +323,7 @@ function startPresent(code) {
 }
 
 // Keep the TV from going to sleep while the game runs.
-async function keepAwake() {
-  try { keepAwake.lock = await navigator.wakeLock?.request("screen"); } catch { /* not supported */ }
-}
 document.addEventListener("visibilitychange", () => { if (session?.present && document.visibilityState === "visible") keepAwake(); });
-function toggleFullscreen() {
-  if (document.fullscreenElement) document.exitFullscreen?.();
-  else document.documentElement.requestFullscreen?.().catch(() => {});
-}
 document.addEventListener("keydown", (e) => { if (session?.present && (e.key === "f" || e.key === "F") && !e.target.closest?.("input,textarea")) toggleFullscreen(); });
 
 
@@ -513,10 +466,7 @@ function renderHome() {
       h("summary", { class: "row", style: "justify-content:space-between" }, h("span", { class: "eyebrow" }, "How to play"), h("span", { class: "pixel muted" }, "+")),
       rulesList(),
     ),
-    h("button", { class: "card present-entry", onclick: () => renderPresentSetup() },
-      tvIcon("tv--lg"),
-      h("span", {}, h("span", { class: "eyebrow" }, "Presentation Mode"), h("span", { class: "present-entry__txt" }, "Put the table on a TV or beamer. Everyone rolls on their phone, the big screen shows the bids and the reveal.")),
-      h("span", { class: "pixel muted" }, ">")),
+    h("button", { class: "present-line", onclick: () => renderPresentSetup() }, tvIcon(), h("span", {}, "On a TV or beamer? ", h("b", {}, "Presentation Mode"))),
     h("p", { class: "foot" }, h("a", { href: "https://sinalma.berlin", target: "_blank", rel: "noopener" }, "a sin alma game · sin in paradise")),
   ));
 }
@@ -1459,6 +1409,20 @@ function render(prev) {
 const bootCode = (params.get("room") || "").toUpperCase();
 const presentCode = (params.get("present") || "").toUpperCase().replace(/[^A-Z]/g, "");
 const saved = bootCode && loadSession(bootCode);
+// PARADICE sounds on top of the kit: dice cup rattle, dice landing, bid, calls, the chaos soul claim.
+Fx.register({
+  sounds: {
+    rattle: (t, k) => { for (let i = 0; i < 9; i++) k.noise(t + i * 0.055 + Math.random() * 0.02, 0.04, 0.22, 1800 + Math.random() * 2200, 1200, 4); },
+    clack: (t, k) => { for (let i = 0; i < 4; i++) { k.noise(t + i * 0.07 + Math.random() * 0.03, 0.05, 0.3, 3200, 900, 5); k.blip("triangle", 520 + Math.random() * 300, t + i * 0.07, 0.04, 0.06); } },
+    bid: (t, k) => { k.blip("square", 660, t, 0.06, 0.1); k.blip("square", 990, t + 0.06, 0.09, 0.1); },
+    call: (t, k) => { k.blip("sawtooth", 140, t, 0.35, 0.16, 70); k.noise(t, 0.3, 0.35, 400, 6000, 1.5); },
+    gain: (t, k) => [784, 988, 1319, 1568].forEach((f, i) => k.blip("triangle", f, t + i * 0.07, 0.16, 0.12)),
+    lose: (t, k) => { k.blip("square", 392, t, 0.14, 0.12, 330); k.blip("square", 262, t + 0.15, 0.3, 0.12, 196); },
+    naughty: (t, k) => { k.blip("triangle", 523, t, 0.12, 0.12, 784); k.blip("triangle", 784, t + 0.12, 0.1, 0.12); k.blip("sine", 1568, t + 0.24, 0.35, 0.1, 1175); k.noise(t + 0.2, 0.3, 0.12, 4000, 9000, 3); },
+    soul: (t, k) => { k.blip("sawtooth", 70, t, 1.4, 0.2, 35); k.noise(t, 1.2, 0.45, 200, 9000, 2); [1047, 1319, 1568, 2093].forEach((f, i) => k.blip("triangle", f, t + 0.9 + i * 0.09, 0.3, 0.12)); k.blip("sine", 120, t + 0.85, 0.7, 0.9, 30); },
+  },
+  patterns: { rattle: [18, 30, 18, 30, 18, 30, 18], clack: [10, 40, 25], bid: 14, call: [70, 40, 30], gain: [20, 40, 20, 40, 120], lose: [90, 50, 90], soul: [40, 30, 40, 30, 40, 30, 300], naughty: [30, 60, 30, 60, 120] },
+});
 Fx.mount();
 Stage.mount({ level: Fx.level });
 Fx.autoTap();

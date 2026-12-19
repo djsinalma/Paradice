@@ -1,4 +1,4 @@
-/* TV as a stage (Presentation Mode only). Shared by all Sin Alma games; see stage.js. */
+/* TV as a stage (Presentation Mode) + the phone reaction bar. Part of the Sin Alma Game Kit; see stage.js. */
 .stg { display: none; }
 body.is-present .stg { display: block; position: fixed; inset: 0; z-index: 40; pointer-events: none; overflow: hidden; --beat: 0; }
 body.is-present .stg--rig { z-index: 0; }
@@ -98,10 +98,10 @@ body.stg-tense.is-present .stg::after { content: ""; position: absolute; inset: 
 
 /* ---- phone: reaction strip (only shown while a TV is connected) ---- */
 .react-bar { display: grid; gap: 6px; justify-items: center; margin-top: 6px; }
-.react-bar__lbl { font-family: var(--pixel, monospace); font-size: 9px; color: #8a8a8a; text-transform: uppercase; letter-spacing: 0.1em; }
-.react-bar__row { display: flex; gap: 6px; padding: 5px; border-radius: 99px; background: rgba(18, 18, 18, 0.72); border: 1px solid rgba(255, 255, 255, 0.12); }
+.react-bar__lbl { font: 500 12px var(--ui, sans-serif); color: var(--subtle, #8a8a8a); }
+.react-bar__row { display: flex; gap: 6px; padding: 5px; border-radius: 99px; background: rgba(var(--glass, 18, 18, 18), 0.7); -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); border: 1px solid rgba(255, 255, 255, 0.12); }
 .react-bar__btn { width: 42px; height: 42px; border-radius: 50%; border: 0; background: rgba(255, 255, 255, 0.06); font-size: 22px; line-height: 1; cursor: pointer; touch-action: manipulation; }
-.react-bar__btn:active { background: rgba(252, 4, 140, 0.35); }
+.react-bar__btn:active { background: rgba(252, 4, 140, 0.35); transform: scale(0.9); }
 .react-bar__btn.is-pop { animation: stg-tap 0.35s cubic-bezier(.2, .9, .3, 1.5); }
 @keyframes stg-tap { 40% { transform: scale(1.35) translateY(-4px); } }
 

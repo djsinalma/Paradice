@@ -2,6 +2,7 @@
 // Camera cuts between phases, stage lights that pump with Sin Radio, live emoji reactions from the
 // phones, and a highlight reel ("moments of the night") before the final podium.
 // Game-agnostic and shared by all Sin Alma games: the game passes players, avatars and moments in.
+// Part of the Sin Alma Game Kit: edit it there, never in a game.
 
 export const EMOJI = ["😈", "🔥", "😂", "😱", "🍸", "💋"];
 const REDUCED = matchMedia("(prefers-reduced-motion: reduce)").matches;
