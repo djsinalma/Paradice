@@ -2,9 +2,9 @@
 // this file only renders state and sends player actions.
 
 // Must match src/build.ts. A different server build makes the page reload itself.
-const BUILD = "2026-12-18.10";
+const BUILD = "2026-12-19.11";
 
-import * as Fx from "/fx.js?v=2026-12-18.10";
+import * as Fx from "/fx.js?v=2026-12-19.11";
 // Sin Radio lives on sinlash (one playlist for all the games).
 Fx.setRadio("https://sinlash.sinalma-official.workers.dev/audio/radio.json");
 
@@ -519,13 +519,13 @@ function renderHome() {
 
 function rulesList() {
   return h("ol", { class: "steps", style: "margin-top:10px" },
-    h("li", {}, h("span", { class: "pixel" }, "01"), h("span", {}, "Everyone starts with five dice and rolls under the cup. You only see your own.")),
+    h("li", {}, h("span", { class: "pixel" }, "01"), h("span", {}, "Everyone starts with six dice and rolls under the cup. You only see your own.")),
     h("li", {}, h("span", { class: "pixel" }, "02"), h("span", {}, "Bid on the whole table: \"3 × fives\" means at least three fives among ALL dice. Ones are wild and count as any face.")),
     h("li", {}, h("span", { class: "pixel" }, "03"), h("span", {}, "Next player raises (more dice, or the same number with a higher face), or calls:")),
     h("li", {}, h("span", { class: "pixel" }, "!!"), h("span", {}, h("b", {}, "BLUFF"), ": all cups up. Bid was wrong, the bidder loses a die. Bid was right, the caller loses one.")),
     h("li", {}, h("span", { class: "pixel" }, "=="), h("span", {}, h("b", {}, "EXACTLY"), ": spot on and you win a die back. Off by any number and you lose one.")),
     h("li", {}, h("span", { class: "pixel" }, "04"), h("span", {}, "No dice left, you're out. Last one holding dice wins the round.")),
-    h("li", {}, h("span", { class: "pixel" }, "★"), h("span", {}, h("b", {}, "ENHANCED"), ": after every hand you pick 1 of 3 cards. Pink power-ups help, blue curses hurt, more stars = rarer. The further behind you are, the better your cards. Far ahead? You draw a curse.")),
+    h("li", {}, h("span", { class: "pixel" }, "★"), h("span", {}, h("b", {}, "ENHANCED"), ": after every hand you pick 1 of 3 cards. Pink blessings help, blue curses hurt, more stars = rarer. The further behind you are, the better your cards. Far ahead? You draw a curse.")),
   );
 }
 
@@ -544,7 +544,7 @@ function setupCard() {
           h("span", { class: "mode__t" }, t), h("span", { class: "pixel mode__sub" }, sub), h("span", { class: "mode__txt" }, txt)))),
     h("div", { class: "setup-row" }, h("span", { class: "label" }, "Cards"), seg([[false, "Classic"], [true, "Enhanced"]], !!st.cards, "cards")),
     h("p", { class: "muted", style: "font-size:13px;margin:0" }, st.cards
-      ? "Enhanced: after every hand you draft a card. Power-ups load your dice, transform faces or ban the bad ones. Too far ahead and you draw a curse instead."
+      ? "Enhanced: after every hand you draft a card. Blessings load your dice, transform faces or ban the bad ones. Too far ahead and you draw a curse instead."
       : "Classic: pure dice, pure bluff. No cards."),
     h("div", { class: "setup-row" }, h("span", { class: "label" }, "Rounds"), seg([[1, "Single"], [3, "Champ 3"], [5, "Champ 5"]], st.rounds, "rounds")),
     st.rounds > 1 ? h("p", { class: "muted", style: "font-size:13px;margin:0" }, "Championship: the round's champion starts the next one with an extra die, the first to fall with one less.") : null,
@@ -612,10 +612,11 @@ function renderLobby() {
           avatar(p),
           h("span", { class: "player__name" }, p.name),
           dieEl(6, p.style, "die--xs"),
-          p.id === state.hostId ? h("span", { class: "player__tag" }, "host") : p.id === state.me ? h("span", { class: "player__tag" }, "you") : null,
+          p.bot ? h("span", { class: "player__tag player__tag--bot" }, "bot") : p.id === state.hostId ? h("span", { class: "player__tag" }, "host") : p.id === state.me ? h("span", { class: "player__tag" }, "you") : null,
           host && p.id !== state.me ? h("button", { class: "player__x", "aria-label": `Remove ${p.name}`, onclick: () => send({ t: "kick", pid: p.id }) }, "×") : null,
         ))),
-      h("p", { class: "muted", style: "font-size:13px;margin:0" }, "Seat order = join order, clockwise."),
+      host && players.length < (state.maxPlayers || 8) ? h("button", { class: "btn btn--ghost btn--small add-bot", onclick: () => { Fx.fx("select"); send({ t: "addBot" }); } }, "+ Add a bot") : null,
+      h("p", { class: "muted", style: "font-size:13px;margin:0" }, host ? "Seat order = join order, clockwise. Bots play by the odds. Tap × to send one home." : "Seat order = join order, clockwise."),
     ),
     setupCard(),
     h("div", { class: "card" }, h("span", { class: "label" }, "The rules"), rulesList()),
@@ -628,35 +629,66 @@ function renderLobby() {
 }
 
 // ---- cards (Enhanced) ---------------------------------------------------------------
-// Power-ups are brand pink, curses brand blue. Stars show the rarity, like a trading card.
+// Blessings are brand pink, curses brand blue. Stars show the rarity, like a trading card.
 const RARITY = ["common", "uncommon", "rare", "epic", "legendary"];
-const CAT_LABEL = { permanent: "Power-up", consumable: "Power-up · once", curse: "Curse" };
+const CAT_LABEL = { permanent: "Blessing", consumable: "Blessing · once", curse: "Curse" };
 const stars = (n) => "★".repeat(n + 1);
 // Hand-painted scene per card family (Blind Spot and Blind Faith each have their own).
 function artFallback(e) { const img = e.currentTarget; if (!img.dataset.fb) { img.dataset.fb = "1"; img.src = `/img/cards/${img.closest(".pc--curse, .is-curse") ? "tunnel" : "loaded"}.webp?v=${BUILD}`; } }
 const cardArt = (c) => `/img/cards/${c.id === "blindspot" || c.id === "blindfaith" ? c.id : c.family}.webp?v=${BUILD}`;
-function playCard(c, { mini = false, on = false, onclick = null, deal = null } = {}) {
+const cardSerial = (c) => { let x = 7; for (const ch of c.id) x = (x * 31 + ch.charCodeAt(0)) % 4096; return x.toString(16).toUpperCase().padStart(3, "0"); };
+function playCard(c, { mini = false, tiny = false, on = false, onclick = null, deal = null } = {}) {
   const curse = c.category === "curse";
   const type = curse ? `Curse${c.hands ? ` · ${c.hands} hand${c.hands === 1 ? "" : "s"} left` : ""}` : CAT_LABEL[c.category];
-  const el = h(onclick ? "button" : "div", { class: `pc ${curse ? "pc--curse" : "pc--power"} ${c.rarity >= 4 ? "pc--legend" : ""} ${mini ? "pc--mini" : ""} ${on ? "is-on" : ""} ${deal != null ? "pc--deal" : ""}`, onclick, "aria-pressed": onclick ? String(on) : null, "aria-label": `${c.name}, ${RARITY[c.rarity]}. ${c.desc}` },
+  const el = h(onclick ? "button" : "div", { class: `pc ${curse ? "pc--curse" : "pc--power"} ${c.rarity >= 4 ? "pc--legend" : ""} ${mini ? "pc--mini" : ""} ${tiny ? "pc--tiny" : ""} ${on ? "is-on" : ""} ${deal != null ? "pc--deal" : ""}`, onclick, "aria-pressed": onclick ? String(on) : null, "aria-label": `${c.name}, ${RARITY[c.rarity]}. ${c.desc}` },
     h("span", { class: "pc__flip" },
       h("span", { class: "pc__face" },
-        h("span", { class: "pc__art" }, h("img", { src: cardArt(c), alt: "", loading: "lazy", decoding: "async", onerror: artFallback })),
+        h("span", { class: "pc__art" }, h("img", { src: cardArt(c), alt: "", loading: "lazy", decoding: "async", onerror: artFallback }),
+          h("span", { class: "pc__scan", "aria-hidden": "true" }), h("span", { class: "pc__hud", "aria-hidden": "true" }),
+          h("span", { class: "pc__id", "aria-hidden": "true" }, `PDX-${cardSerial(c)}`)),
         h("span", { class: "pc__stars", "aria-hidden": "true" }, stars(c.rarity)),
         h("span", { class: "pc__txt" },
           h("span", { class: "pc__name" }, c.name),
-          h("span", { class: "pc__type" }, type),
+          h("span", { class: "pc__type" }, `// ${type}`),
           h("span", { class: "pc__rule" }),
           h("span", { class: "pc__desc" }, c.desc))),
       h("span", { class: "pc__back", "aria-hidden": "true" })));
   if (deal != null) el.style.setProperty("--d", deal);
   return el;
 }
-// Small public markers: everyone sees how many cards someone holds and how rare, never what they do.
+// Everyone's cards lie open on the table (Phil 2026-12-19). Small thumbs at each seat, tap one to read it.
 function cardChips(id) {
-  const list = rnd()?.cards?.[id] ?? [];
+  const list = (rnd()?.cards?.[id] ?? []).filter((c) => c && c.id);
   if (!list.length) return null;
-  return h("span", { class: "chips" }, list.map((c) => h("span", { class: `chip ${c.c === "curse" ? "chip--curse" : ""}`, title: c.c === "curse" ? "curse" : "power-up" }, stars(c.r))));
+  return h("span", { class: "thumbs" }, list.map((c) => h("button", { class: `thumb ${c.category === "curse" ? "is-curse" : ""} ${c.rarity >= 4 ? "is-legend" : ""}`, "aria-label": `${nameOf(id)}: ${c.name}`, onclick: (e) => { e.stopPropagation(); peekCard(c, id); } },
+    h("img", { src: cardArt(c), alt: "", onerror: artFallback }), h("span", { class: "thumb__s" }, stars(c.rarity)))));
+}
+function peekCard(c, owner) {
+  document.querySelector(".peek")?.remove();
+  Fx.fx?.("tap");
+  const close = () => box.remove();
+  const box = h("div", { class: "peek", role: "dialog", "aria-label": c.name, onclick: close },
+    h("p", { class: "eyebrow peek__who" }, owner === state.me ? "your card" : `${nameOf(owner)}'s card`),
+    playCard(c, { deal: 0 }),
+    h("p", { class: "pixel muted" }, "tap to close"));
+  document.body.append(box);
+}
+// Odds: my chance per die for each face, shown while picking a card (Phil: never the odds of a bid).
+const pct = (p) => (p >= 1 ? "100%" : p >= 0.995 ? "99%" : p > 0 && p < 0.01 ? "<1%" : `${Math.round(p * 100)}%`);
+function oddsEl(next = null) {
+  const odds = state.odds;
+  if (!odds) return null;
+  const st = me()?.style ?? 0;
+  const fair = odds.every((v) => Math.abs(v - 1 / 6) < 0.002);
+  return h("div", { class: "card odds" },
+    h("div", { class: "row", style: "justify-content:space-between" }, h("span", { class: "eyebrow" }, "your odds per die"), h("span", { class: "label muted" }, next ? "with this card" : fair ? "fair dice" : "with your cards")),
+    h("div", { class: "odds__row" }, [1, 2, 3, 4, 5, 6].map((f) => {
+      const now = odds[f - 1], then = next ? next[f - 1] : now;
+      const diff = Math.round(then * 100) - Math.round(now * 100);
+      return h("span", { class: `odds__f ${then === 0 ? "is-zero" : diff > 0 ? "is-up" : diff < 0 ? "is-down" : ""}` },
+        dieEl(f, st, "die--xs"), h("b", {}, pct(then)), next && diff ? h("small", {}, `${diff > 0 ? "+" : ""}${diff}`) : null);
+    })),
+    h("p", { class: "odds__note muted" }, "Before twins, kings and other hand rules. Jokers count for every face."));
 }
 // My cards during a hand: one line, tap to read them.
 function myCardsEl() {
@@ -767,18 +799,11 @@ function renderPrep() {
 function pPrep() {
   const r = rnd();
   const pr = Object.entries(r.prep || {});
-  return pFrame("game",
-    h("div", { class: "pdraft" },
-      h("p", { class: "pres__headline" }, "Cards on the table"),
-      h("p", { class: "pgame__meta" }, "One-shot cards and spies, then the dice lock."),
-      h("div", { class: "dstat dstat--tv" }, pr.map(([id, ready]) => {
-        const p = byId(id);
-        return h("div", { class: `dstat__p ${ready ? "is-done" : ""}` },
-          h("img", { src: avSrc(p?.avatar ?? "sin-alma"), alt: "" }),
-          h("span", { class: "dstat__name" }, p?.name ?? "?"),
-          h("span", { class: "dstat__what" }, ready ? "locked" : "playing cards…"),
-          cardChips(id));
-      }))));
+  return pFrame("game", ovalTable([
+    h("p", { class: "pres__headline" }, "Cards on the table"),
+    h("p", { class: "pgame__meta" }, "One-shot cards and spies, then the dice lock."),
+    h("p", { class: "pgame__turn" }, pr.filter(([, ready]) => !ready).map(([id]) => nameOf(id)).join(", ") || "Locking the dice…"),
+  ]));
 }
 
 // Redraw the draft in place after a tap, without dealing the cards again.
@@ -807,10 +832,11 @@ function renderDraft() {
   const box = h("section", { class: `screen draft ${curse ? "draft--curse" : ""}` }, head,
     h("div", { class: "draft__head" },
       h("span", { class: "eyebrow" }, curse ? "you're too far ahead" : o.bonus ? "spot on! bonus card" : r.hand === 0 ? "pick your opener" : "card draft"),
-      h("p", { class: "draft__t" }, curse ? "Pick your poison" : o.bonus ? "Exactly bonus" : "Pick a power-up"),
-      h("p", { class: "muted" }, curse ? "A curse lands no matter what. Choose the one you can play around." : "Take one, or pass. Only you see your cards.")),
+      h("p", { class: "draft__t" }, curse ? "Pick your poison" : o.bonus ? "Exactly bonus" : "Pick a blessing"),
+      h("p", { class: "muted" }, curse ? "A curse lands no matter what. Choose the one you can play around." : "Take one, or pass. Your cards lie open on the table.")),
     h("div", { class: "draft__cards" }, o.cards.map((c, i) => playCard(c, { deal: ui.draft.dealt ? null : i, on: d.card === c.id, onclick: () => { d.card = c.id; d.replace = null; Fx.fx("select"); box.replaceWith(redraw()); } }))),
     h("p", { class: "draft__detail" }, picked ? [h("b", {}, picked.name), picked.desc] : "Tap a card to read it."),
+    oddsEl(picked ? o.odds?.[picked.id] : null),
     full ? h("div", { class: "card draft__swap" },
       h("span", { class: "label" }, "Slots full. Give one up:"),
       h("div", { class: "draft__held" }, held.map((c) => playCard(c, { mini: true, on: d.replace === c.iid, onclick: () => { d.replace = c.iid; Fx.fx("tap"); box.replaceWith(redraw()); } })))) : null,
@@ -823,7 +849,7 @@ function renderDraft() {
   if (!ui.draft.dealt) { ui.draft.dealt = true; Fx.sfx("clack"); }
   return box;
 }
-// Who's still choosing. Public: power-up or curse, and how rare the pick was.
+// Who's still choosing. Public: blessing or curse, and how rare the pick was.
 function draftStatus({ tv = false } = {}) {
   const r = rnd();
   const dr = r.draft || {};
@@ -1210,7 +1236,7 @@ function pLobby() {
         h("span", { class: "pres__h" }, state.gameNo ? "back at the table" : "the table"),
         h("span", { class: "pres__count" }, `${players.length}/${state.maxPlayers || 8}`)),
       players.length
-        ? h("div", { class: "ptable" }, players.map((p) => h("div", { class: "ptable__seat" }, h("img", { src: avSrc(p.avatar), alt: "" }), h("span", {}, p.id === state.hostId ? "★ " : "", p.name), h("span", { class: "ptable__dice" }, [1, 2, 3, 4, 5].map((v) => dieEl(((v * 7 + p.name.length) % 6) + 1, p.style, "die--xs"))))))
+        ? h("div", { class: "ptable" }, players.map((p) => h("div", { class: "ptable__seat" }, h("img", { src: avSrc(p.avatar), alt: "" }), h("span", {}, p.id === state.hostId ? "★ " : "", p.name, p.bot ? h("small", { class: "ptable__bot" }, " bot") : null), h("span", { class: "ptable__dice" }, [1, 2, 3, 4, 5, 6].map((v) => dieEl(((v * 7 + p.name.length) % 6) + 1, p.style, "die--xs"))))))
         : h("p", { class: "pres__empty muted" }, "Nobody at the table yet. Grab your phone and scan the code."),
       h("div", { class: "pres__info" },
         h("p", {}, players.length < 2 ? "Need 1 more to start (2 to 8 players)." : host ? `${host.name} starts the game from their phone.` : "Ready when you are."),
@@ -1219,19 +1245,44 @@ function pLobby() {
     ),
   );
 }
+// The TV table: an oval with every player seated around it, their cup in their dice colours
+// and their cards face up in front of them. The bid sits in the middle.
+function ovalSeat(id, i, n, { rolling = false, showDice = null } = {}) {
+  const r = rnd();
+  const p = byId(id);
+  if (!p) return null;
+  const a = Math.PI / 2 + (i * 2 * Math.PI) / n; // first seat at the bottom, then clockwise
+  const x = 50 + 41 * Math.cos(a), y = 50 + 33 * Math.sin(a);
+  const out = r.out.includes(id);
+  const turn = (state.phase === "bid" || state.phase === "roll") && r.turn === id;
+  const st = STYLES[p.style % STYLES.length];
+  const cards = (r.cards?.[id] ?? []).filter((c) => c && c.id);
+  return h("div", { class: `oseat ${out ? "is-out" : ""} ${turn ? "is-turn" : ""} ${r.bid?.pid === id && state.phase === "bid" ? "is-last" : ""}`, style: `left:${x}%;top:${y}%;--cup:${st.body};--cuphi:${st.hi};--rim:${st.pip}`, "data-seat": id },
+    h("span", { class: "oseat__pill" }, h("img", { src: avSrc(p.avatar), alt: "" }), h("b", {}, p.name), p.bot ? h("span", { class: "oseat__bot" }, "bot") : null,
+      h("span", { class: "oseat__n" }, out ? "out" : `${p.dice}`), out ? null : dieEl(6, p.style, "die--xs"),
+      r.champion === id ? crownIcon("oseat__crown") : null),
+    showDice && showDice[id]
+      ? h("span", { class: "oseat__dice" }, showDice[id].map((v) => dieEl(v, p.style, "die--xs")))
+      : h("span", { class: `oseat__cup ${rolling && !out ? "is-shaking" : ""}` }, h("span", { class: "oseat__cupmark" }, "✦"), h("span", { class: "cup__rim" })),
+    r.glass?.[id]?.length ? h("span", { class: "seat__glass", title: "Glass Hand: on show for everyone" }, r.glass[id].map((v) => dieEl(v, p.style, "die--xs"))) : null,
+    cards.length ? h("span", { class: "oseat__cards" }, cards.map((c) => playCard(c, { tiny: true }))) : null);
+}
+function ovalTable(center, opts = {}) {
+  const r = rnd();
+  return h("div", { class: "oval" },
+    h("div", { class: "oval__rail" }, h("div", { class: "oval__felt" })),
+    h("div", { class: "oval__center" }, ...center),
+    r.seats.map((id, i) => ovalSeat(id, i, r.seats.length, opts)));
+}
 function pGame() {
   const r = rnd();
   const rolling = state.phase === "roll";
-  return pFrame("game",
-    h("div", { class: "pgame" },
-      seatsEl({ tv: true }),
-      h("div", { class: "pgame__center" },
-        rolling
-          ? h("div", { class: "pcups" }, h("p", { class: "pres__headline" }, "Shake your cups!"), h("div", { class: "pcups__row" }, r.active.map((id) => h("span", { class: "pcup is-shaking" }, h("span", { class: "cup__rim" }))))) 
-          : bidBadge(r.bid, { big: true }),
-        h("p", { class: "pgame__meta" }, `${r.total} dice on the table · ones are wild`),
-        rolling ? null : h("p", { class: "pgame__turn" }, h("b", {}, nameOf(r.turn)), r.bid ? ": raise, BLUFF or EXACTLY?" : " opens the bidding")),
-      h("div", { class: "pgame__log" }, h("span", { class: "pres__h" }, "bids"), historyEl(10) ?? h("p", { class: "muted" }, "…"))));
+  return pFrame("game", ovalTable([
+    rolling ? h("p", { class: "pres__headline" }, "Shake your cups!") : bidBadge(r.bid, { big: true }),
+    h("p", { class: "pgame__meta" }, `${r.total} dice on the table · ones are wild`),
+    rolling ? null : h("p", { class: "pgame__turn" }, h("b", {}, nameOf(r.turn)), r.bid ? ": raise, BLUFF or EXACTLY?" : " opens the bidding"),
+    rolling ? null : historyEl(3),
+  ], { rolling }));
 }
 function pDraft() {
   const r = rnd();

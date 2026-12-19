@@ -230,6 +230,16 @@ function oneDie(held: CardInst[], rand: Rand): { v: number; turned: boolean } {
   return { v, turned: false };
 }
 
+// Chance per die for each face (index 1..6), after bans and the transmutation. What the phone shows as "your odds".
+export function dieOdds(held: CardInst[]): number[] {
+  const odds = faceOdds(held);
+  const banned = bannedFaces(held);
+  const trans = famOf(held).find((d) => d.family === "trans");
+  const out = [...odds];
+  if (trans && !banned.has(trans.params.to!)) { out[trans.params.to!] += out[trans.params.from!]; out[trans.params.from!] = 0; }
+  return out;
+}
+
 // Faces a die can still end on for this player (after bans and the transmutation).
 function finalFaces(held: CardInst[]): Set<number> {
   const odds = faceOdds(held);

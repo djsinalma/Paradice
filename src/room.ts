@@ -15,7 +15,7 @@ import type { Settings } from "./settings";
 import type { Env } from "./worker";
 import { AVATARS, AVATAR_IDS } from "./avatars";
 import { BUILD } from "./build";
-import { CARD, advantage, bannedFaces, bonusRarity, cardView, defView, draftFor, exactOdds, rerollOne, rollWith, type CardInst, type Offer } from "./cards";
+import { CARD, advantage, bannedFaces, bonusRarity, cardView, defView, dieOdds, draftFor, exactOdds, rerollOne, rollWith, type CardInst, type Offer } from "./cards";
 
 type Phase = "lobby" | "roll" | "prep" | "draft" | "bid" | "reveal" | "roundEnd" | "final";
 type Mode = "normal" | "chaos";
@@ -35,6 +35,7 @@ interface Player {
   bluffs: number; goodBluffs: number; // BLUFF calls, and the ones that caught a lie
   exacts: number; goodExacts: number; // EXACTLY calls, and the ones that hit
   lies: number; // own bids that were called and turned out false
+  bot?: boolean; // played by the table itself
 }
 
 interface Bid { pid: string; q: number; f: number; auto?: boolean }
@@ -272,6 +273,9 @@ export class Room extends DurableObject<Env> {
         if (typeof msg.cards === "boolean") s.enhanced = msg.cards;
         return this.commit();
       }
+      case "addBot":
+        if (!isHost || (s.phase !== "lobby" && s.phase !== "final")) return;
+        return this.addBot(ws);
       case "pick":
         return this.onPick(ws, pid, String(msg.card ?? ""), msg.replace ? String(msg.replace) : null);
       case "pass":
@@ -326,7 +330,7 @@ export class Room extends DurableObject<Env> {
     if (stillOpen) return;
     s.players[pid].connected = false;
     if (s.phase === "lobby" && !s.gameNo) delete s.players[pid];
-    if (s.hostId === pid) s.hostId = this.connectedIds()[0] ?? s.hostId;
+    if (s.hostId === pid) s.hostId = this.humanIds()[0] ?? s.hostId;
     // Gone on their own turn: the clock gets short, then it plays for them.
     if (s.phase === "bid" && s.round?.turn === pid && s.phaseEndsAt) s.phaseEndsAt = Math.min(s.phaseEndsAt, Date.now() + 10000);
     if (s.phase === "prep" && s.round && !this.prepWaiting(s.round)) return this.lockDice();
@@ -378,7 +382,7 @@ export class Room extends DurableObject<Env> {
       this.resetPlayer(player);
       s.players[player.id] = player;
     }
-    if (!s.hostId || !s.players[s.hostId] || !s.players[s.hostId].connected) s.hostId = player.id;
+    if (!s.hostId || !s.players[s.hostId] || !s.players[s.hostId].connected || s.players[s.hostId].bot) s.hostId = player.id;
     ws.serializeAttachment({ pid: player.id });
     ws.send(JSON.stringify({ t: "welcome", pid: player.id, token: player.token, code: s.code, build: BUILD }));
     await this.commit();
@@ -395,6 +399,30 @@ export class Room extends DurableObject<Env> {
   // ---- Engine ----------------------------------------------------------------
   connectedIds(): string[] {
     return Object.values(this.state!.players).sort((a, b) => a.joinedAt - b.joinedAt).filter((p) => p.connected).map((p) => p.id);
+  }
+  humanIds(): string[] { return this.connectedIds().filter((id) => !this.state!.players[id].bot); }
+  isBot(id: string): boolean { return !!this.state!.players[id]?.bot; }
+
+  // The host fills the table with bots: they take a free avatar (and its name) and play by the odds.
+  async addBot(ws: WebSocket) {
+    const s = this.state!;
+    const max = s.settings?.game.maxPlayers ?? (await this.configStub().get()).game.maxPlayers;
+    if (Object.keys(s.players).length >= max) return this.sendError(ws, "full", `This table is full (${max} players).`);
+    const takenAv = new Set(Object.values(s.players).map((p) => p.avatar));
+    const free = AVATARS.filter((a) => !takenAv.has(a.id));
+    const av = shuffle(free.length ? free : [...AVATARS])[0];
+    const taken = new Set(Object.values(s.players).map((p) => p.name.toLowerCase()));
+    // Short names fit the seats: "Acrobatic Anna" plays as "Anna", "Kinky K" stays "Kinky K".
+    const last = av.name.split(" ").pop()!;
+    const short = last.length >= 3 ? last : av.name;
+    let name = short.slice(0, 16), n = 2;
+    while (taken.has(name.toLowerCase())) name = `${short.slice(0, 14)}${n++}`;
+    const usedSt = new Set(Object.values(s.players).map((p) => p.style));
+    const style = [...Array(STYLES).keys()].find((i) => !usedSt.has(i)) ?? 0;
+    const bot = { id: rid(10), name, token: rid(24), connected: true, joinedAt: Date.now(), avatar: av.id, style, bot: true } as Player;
+    this.resetPlayer(bot);
+    s.players[bot.id] = bot;
+    await this.commit();
   }
 
   setPhase(phase: Phase, seconds: number | null) {
@@ -512,6 +540,8 @@ export class Room extends DurableObject<Env> {
       if (offer) r.offers[id] = { ...offer, done: false, chose: null };
     }
     if (!Object.keys(r.offers).length) return this.nextHand();
+    this.botDrafts();
+    if (!Object.entries(r.offers).some(([id, o]) => !o.done && s.players[id]?.connected)) { this.setPhase("draft", 3); return this.commit(); }
     this.setPhase("draft", st.cards.draftSeconds);
     await this.commit();
   }
@@ -553,6 +583,25 @@ export class Room extends DurableObject<Env> {
     if (def.family === "prophet") inst.extra = 2 + rand(5);
     r.inv![pid].push(inst);
     return null;
+  }
+
+  // Bots take the rarest card that fits (dice changers before one-shots, which they don't play), giving up their weakest if full.
+  botDrafts() {
+    const s = this.state!;
+    const r = s.round!;
+    for (const [id, o] of Object.entries(r.offers ?? {})) {
+      if (!this.isBot(id) || o.done) continue;
+      const score = (cid: string) => { const d = CARD[cid]; return d.rarity * 10 + (d.category === "permanent" && !d.info ? 5 : 0) + (d.category === "consumable" ? -20 : 0) + rand(4); };
+      const ranked = [...o.cards].sort((a, b) => (o.mandatory ? score(a) - score(b) : score(b) - score(a)));
+      o.done = true;
+      for (const cid of ranked) {
+        if (!o.mandatory && score(cid) < 0) continue;
+        if (!this.giveCard(id, cid, null)) { o.chose = cid; break; }
+        const d = CARD[cid];
+        const weakest = (r.inv![id] ?? []).filter((c) => CARD[c.def]?.category === d.category).sort((a, b) => CARD[a.def].rarity - CARD[b.def].rarity)[0];
+        if (weakest && (o.mandatory || CARD[weakest.def].rarity < d.rarity) && !this.giveCard(id, cid, weakest.iid)) { o.chose = cid; break; }
+      }
+    }
   }
 
   // Time's up (or everyone chose): power-ups not taken are skipped, curses land anyway.
@@ -597,7 +646,7 @@ export class Room extends DurableObject<Env> {
   async startPrep() {
     const s = this.state!;
     const r = s.round!;
-    r.prep = this.active(r).filter((id) => (r.inv?.[id] ?? []).some((c) => {
+    r.prep = this.active(r).filter((id) => !this.isBot(id) && (r.inv?.[id] ?? []).some((c) => {
       const d = CARD[c.def];
       return d && (d.category === "consumable" || (d.info && d.target));
     }));
@@ -787,7 +836,8 @@ export class Room extends DurableObject<Env> {
     if (!offer) return this.afterBonus();
     r.offers = { [b.pid]: { ...offer, done: false, chose: null, bonus: true } as any };
     r.draftKind = "bonus";
-    this.setPhase("draft", st.cards.draftSeconds);
+    this.botDrafts();
+    this.setPhase("draft", this.isBot(b.pid) ? 3 : st.cards.draftSeconds);
     await this.commit();
   }
 
@@ -802,6 +852,7 @@ export class Room extends DurableObject<Env> {
     const s = this.state!;
     const p = s.players[s.round!.turn];
     const secs = s.settings!.timers.turnSeconds;
+    if (p?.bot) return this.setPhase("bid", 2 + rand(3));
     this.setPhase("bid", p?.connected ? secs : Math.min(10, secs));
   }
 
@@ -970,13 +1021,60 @@ export class Room extends DurableObject<Env> {
     return this.onBid(null as any, pid, r.bid.q + 1, r.bid.f, true);
   }
 
+  // A bot's turn: it knows its own dice (as it sees them) and its odds, assumes 1 in 3 for everyone else.
+  async botPlay() {
+    const s = this.state!;
+    const r = s.round!;
+    const pid = r.turn;
+    const inv = s.enhanced ? r.inv?.[pid] ?? [] : [];
+    const odds = dieOdds(inv);
+    const seen = this.visibleDice(pid) ?? [];
+    const mine = seen.filter((d): d is number => d != null);
+    const blind = seen.length - mine.length;
+    const total = this.totalDice(r);
+    const others = total - (r.dice[pid]?.length ?? 0);
+    const has = (f: number) => mine.filter((d) => d === f || d === 1).length;
+    // P(at least / exactly q of face f on the table)
+    const dist = (f: number) => {
+      let d = [1];
+      const add = (p: number, n: number) => { for (let i = 0; i < n; i++) { const nx = Array(d.length + 1).fill(0); d.forEach((v, k) => { nx[k] += v * (1 - p); nx[k + 1] += v * p; }); d = nx; } };
+      add(1 / 3, others); add(Math.min(1, odds[f] + odds[1]), blind);
+      return d;
+    };
+    const atLeast = (q: number, f: number) => { const need = q - has(f); if (need <= 0) return 1; return dist(f).slice(need).reduce((a, b) => a + b, 0); };
+    const exactly = (q: number, f: number) => { const need = q - has(f); return need < 0 ? 0 : dist(f)[need] ?? 0; };
+    const nerve = 0.75 + Math.random() * 0.5; // some bots are braver than others, every turn
+    const raises: { q: number; f: number; p: number }[] = [];
+    for (const f of FACES) for (let q = 1; q <= total; q++) {
+      if (!beats(q, f, r.bid)) continue;
+      raises.push({ q, f, p: atLeast(q, f) });
+      if (r.bid && q > r.bid.q + 1) break;
+    }
+    const best = raises.sort((a, b) => b.p - a.p || b.q - a.q || b.f - a.f)[0];
+    if (!r.bid) {
+      // Open: a bid that's likely, a bit greedy, now and then a bluff on a face it doesn't have.
+      const good = raises.filter((x) => x.p >= 0.6 / nerve).sort((a, b) => b.q - a.q || b.f - a.f);
+      const pick = Math.random() < 0.15 ? raises.find((x) => x.q === Math.max(1, Math.round(total / 4))) : good[rand(Math.min(3, good.length))];
+      const o = pick ?? best ?? { q: 1, f: 6 };
+      return this.onBid(null as any, pid, o.q, o.f, false);
+    }
+    const holds = atLeast(r.bid.q, r.bid.f);
+    const spot = exactly(r.bid.q, r.bid.f);
+    if (spot > 0.3 && Math.random() < spot) return this.onCall(null, pid, "exactly");
+    if (!best || holds < 0.35 * nerve || (best.p < 0.4 && holds < best.p + 0.1)) return this.onCall(null, pid, "bluff");
+    // Raise: mostly the safest raise, sometimes a cheeky one a step bigger.
+    const pool = raises.filter((x) => x.p >= best.p - 0.12).sort((a, b) => a.q - b.q || a.f - b.f);
+    const o = Math.random() < 0.2 && pool.length > 1 ? pool[pool.length - 1] : pool[0] ?? best;
+    return this.onBid(null as any, pid, o.q, o.f, false);
+  }
+
   // Timer ran out or the host skipped: take the default for the current phase.
   async advance() {
     const s = this.state!;
     const r = s.round;
     if (s.phase === "roll") return s.enhanced ? this.startPrep() : (this.turnTimer(), this.commit());
     if (s.phase === "prep" && r) return this.lockDice();
-    if (s.phase === "bid" && r) return this.autoPlay();
+    if (s.phase === "bid" && r) return this.isBot(r.turn) ? this.botPlay() : this.autoPlay();
     if (s.phase === "draft" && r) return this.endDraft();
     if (s.phase === "reveal" && r) {
       if (this.active(r).length <= 1) return this.endRound();
@@ -1005,9 +1103,16 @@ export class Room extends DurableObject<Env> {
       view ??= JSON.stringify({ ...this.view(), screens });
       const out = att.screen
         ? view.replace('"me":null,"myDice":null', '"me":null,"myDice":null,"screen":true')
-        : view.replace('"me":null,"myDice":null', `"me":${JSON.stringify(att.pid)},"myDice":${JSON.stringify(att.pid ? this.visibleDice(att.pid) : null)},"mine":${JSON.stringify(att.pid ? this.privateView(att.pid) : null)}`);
+        : view.replace('"me":null,"myDice":null', `"me":${JSON.stringify(att.pid)},"myDice":${JSON.stringify(att.pid ? this.visibleDice(att.pid) : null)},"mine":${JSON.stringify(att.pid ? this.privateView(att.pid) : null)},"odds":${JSON.stringify(att.pid ? this.oddsFor(att.pid) : null)}`);
       try { ws.send(out); } catch { /* socket closing */ }
     }
+  }
+
+  // My chance per die for faces 1..6 (index 0 = joker), with my cards. Classic: a fair die.
+  oddsFor(pid: string): number[] {
+    const s = this.state!;
+    const inv = s.enhanced ? s.round?.inv?.[pid] ?? [] : [];
+    return dieOdds(inv).slice(1).map((v) => Math.round(v * 1000) / 1000);
   }
 
   // Only for that player's phone: their cards, their draft.
@@ -1020,7 +1125,9 @@ export class Room extends DurableObject<Env> {
     const g = r.ghost?.[pid];
     return {
       cards: (r.inv?.[pid] ?? []).map(cardView).filter(Boolean),
-      offer: s.phase === "draft" && o ? { kind: o.kind, mandatory: o.mandatory, rarity: o.rarity, done: o.done, chose: o.chose, bonus: !!(o as any).bonus, cards: o.cards.map(defView) } : null,
+      offer: s.phase === "draft" && o ? { kind: o.kind, mandatory: o.mandatory, rarity: o.rarity, done: o.done, chose: o.chose, bonus: !!(o as any).bonus, cards: o.cards.map(defView),
+        // Odds per die (faces 1..6) if I take this card: shown while choosing.
+        odds: Object.fromEntries(o.cards.map((id) => [id, dieOdds([...(r.inv?.[pid] ?? []), { iid: "_", def: id }]).slice(1).map((v) => Math.round(v * 1000) / 1000)])) } : null,
       hidden: live ? r.hidden?.[pid]?.length ?? 0 : 0,
       ghost: live && g ? this.visibleIdx(pid, g.idx) : null, // which of my dice (as shown) may be a ghost
       intel: live ? r.intel?.[pid] ?? [] : [],
@@ -1043,7 +1150,7 @@ export class Room extends DurableObject<Env> {
     const r = s.round;
     const players = Object.values(s.players).sort((a, b) => a.joinedAt - b.joinedAt).map((x) => ({
       id: x.id, name: x.name, connected: x.connected, avatar: x.avatar, style: x.style,
-      wins: x.wins, pts: x.pts, sips: x.sips, souls: x.souls, bluffs: x.bluffs, goodBluffs: x.goodBluffs, exacts: x.exacts, goodExacts: x.goodExacts, lies: x.lies,
+      bot: !!x.bot, wins: x.wins, pts: x.pts, sips: x.sips, souls: x.souls, bluffs: x.bluffs, goodBluffs: x.goodBluffs, exacts: x.exacts, goodExacts: x.goodExacts, lies: x.lies,
       dice: r ? r.dice[x.id]?.length ?? 0 : 0,
     }));
     const out: any = {
@@ -1074,8 +1181,11 @@ export class Room extends DurableObject<Env> {
         show: s.phase === "reveal" || s.phase === "roundEnd" ? r.show : null,
       };
       if (s.enhanced) {
-        // Public: how many cards each player holds, of which kind and rarity, never what they do.
-        out.round.cards = Object.fromEntries(r.seats.map((id) => [id, (r.inv?.[id] ?? []).map((c) => ({ c: CARD[c.def]?.category, r: CARD[c.def]?.rarity }))]));
+        // Public (Phil 2026-12-19): everyone's cards lie open on the table. Aims and drafts stay private.
+        out.round.cards = Object.fromEntries(r.seats.map((id) => [id, (r.inv?.[id] ?? []).map((c) => {
+          const v = cardView(c);
+          return v && { iid: v.iid, id: v.id, name: v.name, desc: v.desc, category: v.category, rarity: v.rarity, family: v.family, hands: v.hands, c: v.category, r: v.rarity };
+        }).filter(Boolean)]));
         out.round.draft = s.phase === "draft" && r.offers
           ? Object.fromEntries(Object.entries(r.offers).map(([id, o]) => [id, { kind: o.kind, done: o.done, bonus: !!(o as any).bonus, took: o.chose ? CARD[o.chose]?.rarity ?? null : null }]))
           : null;

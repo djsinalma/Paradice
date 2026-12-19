@@ -187,7 +187,7 @@ try {
   // Privacy: nobody else (and no TV) ever sees what's on offer.
   const offerIds = (b) => (b.state.mine?.offer?.cards ?? []).map((c) => c.id);
   assert.equal(etv.state.mine, undefined, "TV gets no private part");
-  for (const b of eb) for (const o of eb) if (o !== b) for (const id of offerIds(o)) if (!offerIds(b).includes(id)) assert.ok(!JSON.stringify(b.state).includes(`"id":"${id}"`), "offers stay private");
+  for (const b of eb) for (const o of eb) if (o !== b) for (const id of offerIds(o)) if (!offerIds(b).includes(id)) assert.ok(!JSON.stringify({ ...b.state, round: { ...b.state.round, cards: null } }).includes(`"id":"${id}"`), "offers stay private");
   console.log("✓ Enhanced: opening draft, three distinct cards, offers stay private");
 
   let drafts = 0, picks = 0, passes = 0, curses = 0, hiddenSeen = 0, glassSeen = 0, revealsE = 0, preps = 0, uses = 0, intels = 0, bonuses = 0, exactHits = 0;
@@ -195,8 +195,10 @@ try {
   const seenE = new Set();
   for (const b of eb) {
     b.onState = (s) => {
-      // The public part never holds card effects, only category + rarity.
-      for (const list of Object.values(s.round?.cards ?? {})) for (const c of list) if (Object.keys(c).some((k) => k !== "c" && k !== "r")) leak.push(c);
+      // Cards lie open on the table, but where info cards are aimed stays private.
+      for (const list of Object.values(s.round?.cards ?? {})) for (const c of list) if ("opp" in c || "face" in c || "target" in c) leak.push(c);
+      if (s.mine?.offer && !s.mine.offer.done) for (const c of s.mine.offer.cards) { const o = s.mine.offer.odds?.[c.id]; assert.ok(o && o.length === 6 && Math.abs(o.reduce((a, v) => a + v, 0) - 1) < 0.01, "odds with each offered card"); }
+      if (s.odds) assert.ok(s.odds.length === 6 && Math.abs(s.odds.reduce((a, v) => a + v, 0) - 1) < 0.01, "my odds sum to 100%");
       if (s.phase === "draft" && s.mine?.offer && !s.mine.offer.done) {
         if (s.mine.offer.bonus) { bonuses++; assert.equal(s.mine.offer.kind, "power", "a bonus draft is never a curse"); }
         const key = `d:${s.round.no}:${s.round.hand}`;
@@ -277,6 +279,34 @@ try {
   console.log(`✓ Enhanced B: ${preps} card windows, ${uses} one-shots played, ${intels} intel results, ${exactHits} EXACTLY hits, ${bonuses} bonus drafts`);
   console.log(`✓ Enhanced: ${drafts} drafts (${curses} curse, ${picks} picks, ${passes} passes), ${revealsE} reveals on real dice, hidden dice seen ${hiddenSeen}×, glass hand ${glassSeen}×`);
   for (const b of [...eb, etv]) b.ws.close();
+
+  // ---- bots: one human, three bots, Enhanced, the bots play it out ----
+  await settings({ timers: { turnSeconds: 2, revealSeconds: 2, chaosSeconds: 1, roundEndSeconds: 2, rollSeconds: 1 }, cards: { draftSeconds: 2, prepSeconds: 2 }, dice: { start: 2 } });
+  const codeB = await room();
+  const solo = new Bot("Solo");
+  await solo.join(codeB);
+  for (let i = 0; i < 3; i++) solo.send({ t: "addBot" });
+  await solo.until(() => solo.state.players.filter((p) => p.bot).length === 3);
+  assert.equal(solo.state.hostId, solo.pid, "a bot is never host");
+  assert.equal(new Set(solo.state.players.map((p) => p.avatar)).size, 4, "bots take free avatars");
+  solo.send({ t: "setup", rounds: 1, mode: "chaos", cards: true });
+  await solo.until(() => solo.state.setup.cards === true && solo.state.setup.rounds === 1);
+  solo.send({ t: "start" });
+  let botBids = 0, botCalls = 0, botCards = 0;
+  const botIds = new Set(solo.state.players.filter((p) => p.bot).map((p) => p.id));
+  solo.onState = (s) => {
+    const r = s.round;
+    if (!r) return;
+    botBids = Math.max(botBids, r.bids.filter((b) => botIds.has(b.pid) && !b.auto).length);
+    if (r.show && botIds.has(r.show.caller) && !r.show.auto) botCalls++;
+    for (const id of botIds) botCards = Math.max(botCards, (r.cards?.[id] ?? []).length);
+  };
+  await solo.until(() => solo.state.phase === "final", 240000);
+  assert.ok(botBids > 0, "bots bid on their own");
+  assert.ok(botCalls > 0, "bots call BLUFF or EXACTLY");
+  assert.ok(botCards > 0, "bots take cards in drafts");
+  console.log(`✓ bots: ${botBids}+ bot bids, ${botCalls} bot calls, bots held up to ${botCards} cards, game finished`);
+  solo.ws.close();
 
   // ---- time's up: the clock plays for an idle player ----
   await settings({ timers: { turnSeconds: 2 } });

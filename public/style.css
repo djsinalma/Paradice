@@ -889,3 +889,134 @@ button.pc { cursor: pointer; }
 .verdict__bonus { color: #ffd76a; font-family: var(--pixel); font-size: 11px; margin: 8px 0 0; }
 .reveal--tv .verdict__bonus { font-size: 20px; }
 @media (prefers-reduced-motion: reduce) { .die--ghost { animation: none; } }
+
+/* ---- Build C (Phil 2026-12-19): cyberpunk cards, open cards at the table, odds, bots, oval TV table ---- */
+/* Cyberpunk stock: chamfered corners, neon edge, HUD brackets and scanlines over the art,
+   terminal type line, title in the body font with a chromatic glitch. Pink = blessing, cyan = curse, gold = legendary. */
+.pc { --cut: 13px; }
+.pc__face, .pc__back { border-radius: 3px; clip-path: polygon(var(--cut) 0, 100% 0, 100% calc(100% - var(--cut)), calc(100% - var(--cut)) 100%, 0 100%, 0 var(--cut)); }
+.pc__face { border-width: 2px;
+  background:
+    linear-gradient(transparent 0 0) padding-box,
+    repeating-linear-gradient(0deg, rgba(255, 255, 255, 0.03) 0 1px, transparent 1px 3px) padding-box,
+    linear-gradient(rgba(255, 255, 255, 0.035) 1px, transparent 1px) 0 0 / 14px 14px padding-box,
+    linear-gradient(90deg, rgba(255, 255, 255, 0.035) 1px, transparent 1px) 0 0 / 14px 14px padding-box,
+    linear-gradient(160deg, #0e0b16, #07060b) padding-box,
+    linear-gradient(150deg, var(--f1), var(--f2) 35%, #0a0a10 55%, var(--f2) 80%, var(--f1)) border-box;
+  box-shadow: inset 0 0 18px color-mix(in srgb, var(--f2) 28%, transparent), inset 0 0 0 1px rgba(0, 0, 0, 0.6); }
+.pc { filter: drop-shadow(0 0 1px var(--f2)) drop-shadow(0 0 10px var(--glow)) drop-shadow(0 10px 14px rgba(0, 0, 0, 0.55)); }
+.pc__art { border-radius: 0; clip-path: polygon(9px 0, 100% 0, 100% 100%, 0 100%, 0 9px); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--f2) 60%, transparent); }
+.pc__scan { position: absolute; inset: 0; z-index: 3; pointer-events: none; mix-blend-mode: overlay;
+  background: repeating-linear-gradient(0deg, rgba(0, 0, 0, 0.35) 0 1px, transparent 1px 3px), linear-gradient(90deg, rgba(0, 224, 255, 0.18), transparent 30%, transparent 70%, rgba(252, 4, 140, 0.22)); }
+.pc__scan::after { content: ""; position: absolute; left: 0; right: 0; height: 18%; top: -20%; background: linear-gradient(transparent, rgba(255, 255, 255, 0.16), transparent); animation: scanbar 4.5s linear infinite; }
+@keyframes scanbar { to { top: 110%; } }
+.pc__hud { position: absolute; inset: 5px; z-index: 4; pointer-events: none;
+  background:
+    linear-gradient(var(--f2), var(--f2)) 0 0 / 12px 2px no-repeat, linear-gradient(var(--f2), var(--f2)) 0 0 / 2px 12px no-repeat,
+    linear-gradient(var(--f2), var(--f2)) 100% 0 / 12px 2px no-repeat, linear-gradient(var(--f2), var(--f2)) 100% 0 / 2px 12px no-repeat,
+    linear-gradient(var(--f2), var(--f2)) 0 100% / 12px 2px no-repeat, linear-gradient(var(--f2), var(--f2)) 0 100% / 2px 12px no-repeat,
+    linear-gradient(var(--f2), var(--f2)) 100% 100% / 12px 2px no-repeat, linear-gradient(var(--f2), var(--f2)) 100% 100% / 2px 12px no-repeat;
+  filter: drop-shadow(0 0 3px var(--f2)); }
+.pc__id { position: absolute; z-index: 4; right: 8px; top: 7px; font: 700 8px/1 ui-monospace, "Courier New", monospace; letter-spacing: 0.12em; color: var(--f1); text-shadow: 0 0 4px var(--f2); opacity: 0.85; }
+.pc__stars { font-size: 11px; letter-spacing: 2px; padding: 2px 6px 1px; background: rgba(6, 5, 10, 0.85); -webkit-background-clip: border-box; background-clip: border-box;
+  color: #ffd23f; text-shadow: 0 0 6px rgba(255, 210, 63, 0.9); border: 1px solid color-mix(in srgb, var(--f2) 80%, transparent); filter: none; clip-path: polygon(5px 0, 100% 0, 100% 100%, 0 100%, 0 5px); }
+/* Title: same font as the description (Phil), bold caps, neon tint, chromatic edges, a glitch now and then */
+.pc__name { font-family: var(--body); font-weight: 800; font-size: clamp(13px, 3.6vw, 17px); letter-spacing: 0.02em; text-transform: uppercase; line-height: 1.1; padding: 8px 3px 0;
+  background: none; -webkit-background-clip: border-box; background-clip: border-box; color: #fff; filter: none;
+  text-shadow: -1px 0 rgba(0, 224, 255, 0.85), 1px 0 rgba(252, 4, 140, 0.85), 0 0 10px var(--glow); animation: glitch 6s steps(1) infinite; }
+.pc--curse .pc__name { text-shadow: -1px 0 rgba(252, 4, 140, 0.7), 1px 0 rgba(0, 224, 255, 0.95), 0 0 10px var(--glow); }
+@keyframes glitch { 0%, 91%, 100% { transform: none; clip-path: none; } 92% { transform: translateX(2px); clip-path: inset(0 0 55% 0); } 93% { transform: translateX(-2px); clip-path: inset(45% 0 0 0); } 94% { transform: none; clip-path: none; } }
+.pc__type { font: 700 8.5px/1.3 ui-monospace, "Courier New", monospace; letter-spacing: 0.14em; color: var(--f2); text-shadow: 0 0 5px var(--glow); }
+.pc__rule { height: 2px; background: linear-gradient(90deg, var(--f2) 0 30%, transparent 30% 34%, color-mix(in srgb, var(--f2) 45%, transparent) 34% 100%); opacity: 0.9; box-shadow: 0 0 6px var(--glow); }
+.pc__desc { font-family: var(--body); }
+.pc__back { background:
+    linear-gradient(rgba(252, 4, 140, 0.35) 1px, transparent 1px) 0 0 / 16px 16px,
+    linear-gradient(90deg, rgba(0, 224, 255, 0.25) 1px, transparent 1px) 0 0 / 16px 16px,
+    radial-gradient(circle at 50% 45%, rgba(252, 4, 140, 0.25), transparent 60%), #08070c; }
+.pc__back::after { -webkit-text-stroke: 1.5px var(--pink); text-shadow: -2px 0 rgba(0, 224, 255, 0.9), 2px 0 rgba(252, 4, 140, 0.9), 0 0 18px rgba(252, 4, 140, 0.8); }
+.pc--mini { --cut: 10px; }
+.pc--mini .pc__name { font-size: 14px; }
+.pc--mini .pc__id { display: none; }
+@media (max-width: 640px) { .draft__cards .pc__name { font-size: 11px; } .draft__cards .pc__id { font-size: 6.5px; right: 6px; top: 6px; } }
+@media (prefers-reduced-motion: reduce) { .pc__name, .pc__scan::after { animation: none; } }
+
+/* Tiny cards: what lies open in front of each player on the TV */
+.pc--tiny { --cut: 7px; width: calc(var(--u, 1vmin) * 9); max-width: none; filter: drop-shadow(0 0 1px var(--f2)) drop-shadow(0 0 6px var(--glow)) drop-shadow(0 4px 6px rgba(0, 0, 0, 0.6)); }
+.pc--tiny .pc__face { padding: 3px; }
+.pc--tiny .pc__art { flex-basis: 58%; clip-path: polygon(5px 0, 100% 0, 100% 100%, 0 100%, 0 5px); }
+.pc--tiny .pc__hud { inset: 3px; background-size: 6px 1.5px, 1.5px 6px, 6px 1.5px, 1.5px 6px, 6px 1.5px, 1.5px 6px, 6px 1.5px, 1.5px 6px; }
+.pc--tiny .pc__id, .pc--tiny .pc__type, .pc--tiny .pc__rule, .pc--tiny .pc__desc { display: none; }
+.pc--tiny .pc__stars { left: 5px; top: calc(3px + 58% - 11px); font-size: calc(var(--u, 1vmin) * 0.95); letter-spacing: 0; padding: 1px 3px 0; }
+.pc--tiny .pc__name { font-size: calc(var(--u, 1vmin) * 1.15); padding: 5px 1px 0; line-height: 1.05; animation: none; }
+
+/* Open cards at a seat on the phone: thumbs, tap to read */
+.thumbs { display: inline-flex; gap: 3px; flex-wrap: wrap; justify-content: center; }
+.thumb { position: relative; width: 22px; height: 30px; padding: 0; border: 1.5px solid var(--pink); background: #0b0a10; cursor: pointer; overflow: hidden;
+  clip-path: polygon(5px 0, 100% 0, 100% calc(100% - 5px), calc(100% - 5px) 100%, 0 100%, 0 5px); box-shadow: 0 0 6px rgba(252, 4, 140, 0.6); }
+.thumb.is-curse { border-color: var(--cyan); box-shadow: 0 0 6px rgba(0, 224, 255, 0.6); }
+.thumb.is-legend { border-color: #ffd23f; }
+.thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.thumb__s { position: absolute; left: 0; right: 0; bottom: 0; font-size: 5px; line-height: 7px; color: #ffd23f; background: rgba(0, 0, 0, 0.75); letter-spacing: -0.5px; }
+.seats--tv .thumb { width: calc(var(--u) * 3.4); height: calc(var(--u) * 4.6); }
+.peek { position: fixed; inset: 0; z-index: 90; display: grid; place-content: center; justify-items: center; gap: 12px; padding: 20px; background: rgba(6, 4, 10, 0.82); backdrop-filter: blur(6px); animation: in 0.25s ease both; }
+.peek .pc { width: min(68vw, 260px); max-width: none; }
+.peek__who { margin: 0; }
+
+/* Odds per die while picking a card */
+.odds { gap: 8px; }
+.odds__row { display: grid; grid-template-columns: repeat(6, 1fr); gap: 4px; }
+.odds__f { display: grid; justify-items: center; gap: 3px; padding: 6px 2px; border-radius: 10px; background: rgba(0, 0, 0, 0.35); border: 1px solid var(--line); }
+.odds__f b { font-family: var(--pixel); font-size: 9px; font-weight: 400; }
+.odds__f small { font-family: var(--pixel); font-size: 7px; }
+.odds__f.is-up { border-color: var(--pink); } .odds__f.is-up b, .odds__f.is-up small { color: var(--pink); }
+.odds__f.is-down { border-color: var(--cyan); } .odds__f.is-down b, .odds__f.is-down small { color: var(--cyan); }
+.odds__f.is-zero { opacity: 0.45; } .odds__f.is-zero b { text-decoration: line-through; }
+.odds__note { margin: 0; font-size: 12px; }
+
+/* Bots */
+.add-bot { justify-self: start; }
+.player__tag--bot { color: var(--cyan); }
+
+/* TV: the oval table */
+.oval { position: relative; flex: 1; min-height: 0; margin: calc(var(--u) * 1) calc(var(--u) * 2) 0; }
+.oval__rail { position: absolute; inset: 9% 4% 9%; border-radius: 50% / 50%; background: #121212; padding: calc(var(--u) * 1.6);
+  box-shadow: 0 calc(var(--u) * 1.5) calc(var(--u) * 5) rgba(0, 0, 0, 0.6), inset 0 0 0 calc(var(--u) * 0.35) rgba(252, 4, 140, 0.8), 0 0 calc(var(--u) * 3) rgba(252, 4, 140, 0.35); }
+.oval__felt { width: 100%; height: 100%; border-radius: 50% / 50%; background: radial-gradient(70% 70% at 50% 40%, #a8036a, #6d0240 75%, #4c012c);
+  box-shadow: inset 0 0 calc(var(--u) * 8) rgba(0, 0, 0, 0.55); outline: calc(var(--u) * 0.25) dashed rgba(255, 216, 74, 0.45); outline-offset: calc(var(--u) * -2.2); }
+.oval__center { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: 44%; display: grid; justify-items: center; gap: calc(var(--u) * 1.2); text-align: center; z-index: 1; }
+.oval .bid__who { font-size: calc(var(--u) * 2.2); gap: calc(var(--u) * 1); }
+.oval .bid__who img { width: calc(var(--u) * 4); }
+.oval .bid__q { font-size: calc(var(--u) * 9); }
+.oval .bid--none .bid__q { font-size: calc(var(--u) * 4.5); font-family: var(--display); }
+.oval .die--bid { width: calc(var(--u) * 9); }
+.oval .bid__f { font-size: calc(var(--u) * 6.5); }
+.oval .pres__headline { font-size: calc(var(--u) * 6); }
+.oval .bidlog { width: auto; justify-items: center; }
+.oval .bidlog li { font-size: calc(var(--u) * 1.6); color: #fff; text-shadow: 0 1px 2px #000; }
+.oval .bidlog img { width: calc(var(--u) * 2.6); border-radius: 50%; }
+.oseat { position: absolute; z-index: 2; transform: translate(-50%, -50%); display: grid; justify-items: center; gap: calc(var(--u) * 0.7); transition: opacity 0.3s; }
+.oseat__pill { position: relative; display: inline-flex; align-items: center; gap: calc(var(--u) * 0.8); padding: calc(var(--u) * 0.45) calc(var(--u) * 1.2) calc(var(--u) * 0.45) calc(var(--u) * 0.45); border-radius: 999px;
+  background: #121212; border: calc(var(--u) * 0.25) solid rgba(255, 255, 255, 0.2); font-size: calc(var(--u) * 1.9); white-space: nowrap; box-shadow: 0 calc(var(--u) * 0.6) calc(var(--u) * 1.5) rgba(0, 0, 0, 0.5); }
+.oseat__pill img { width: calc(var(--u) * 3.8); height: calc(var(--u) * 3.8); border-radius: 50%; }
+.oseat__pill .die { width: calc(var(--u) * 2.4); }
+.oseat__n { font-family: var(--pixel); font-size: calc(var(--u) * 1.7); color: #fff; }
+.oseat__bot { font-family: var(--pixel); font-size: calc(var(--u) * 0.9); color: var(--cyan); text-transform: uppercase; }
+.oseat__crown { position: absolute; left: calc(var(--u) * 1.5); top: calc(var(--u) * -1.8); width: calc(var(--u) * 3); }
+.oseat__cup { position: relative; width: calc(var(--u) * 8); height: calc(var(--u) * 7.5); clip-path: polygon(14% 0, 86% 0, 100% 100%, 0 100%);
+  background: linear-gradient(90deg, color-mix(in srgb, var(--cup) 70%, #000), var(--cuphi) 28%, var(--cup) 55%, color-mix(in srgb, var(--cup) 55%, #000)); display: grid; place-items: center;
+  filter: drop-shadow(0 calc(var(--u) * 0.8) calc(var(--u) * 1) rgba(0, 0, 0, 0.5)); }
+.oseat__cupmark { color: var(--rim); font-size: calc(var(--u) * 3); text-shadow: 0 0 calc(var(--u) * 1) var(--rim); }
+.oseat__cup .cup__rim { left: 0; right: 0; bottom: 0; height: 16%; border: 0; border-radius: 0; background: var(--rim); box-shadow: none; opacity: 0.9; }
+.oseat__cup.is-shaking { animation: shake 0.28s ease-in-out infinite; }
+.oseat:nth-child(2n) .oseat__cup.is-shaking { animation-delay: -0.12s; }
+.oseat__dice { display: flex; gap: calc(var(--u) * 0.4); }
+.oseat__dice .die { width: calc(var(--u) * 3.4); }
+.oseat__cards { display: flex; gap: calc(var(--u) * 0.7); }
+.oseat.is-turn .oseat__pill { border-color: var(--pink); background: var(--pink); box-shadow: 0 0 calc(var(--u) * 2.5) rgba(252, 4, 140, 0.9); }
+.oseat.is-turn .oseat__pill .oseat__n { color: #121212; }
+.oseat.is-last .oseat__pill { border-color: #fff; }
+.oseat.is-out { opacity: 0.45; } .oseat.is-out img { filter: grayscale(1); }
+body.is-chaos .oseat.is-turn .oseat__pill { background: var(--cyan); border-color: var(--cyan); color: #121212; box-shadow: 0 0 calc(var(--u) * 2.5) rgba(0, 224, 255, 0.9); }
+/* The oval brings its own table: the felt behind it stays plain (no arc lettering peeking out). */
+body.is-present[data-bg="game"] .bg__felt::before { background: radial-gradient(80% 70% at 50% 45%, #8a0252, #4e0130 80%); }
+.peek .pc { width: min(62vw, 230px); }

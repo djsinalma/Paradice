@@ -29,7 +29,7 @@ export interface CardSettings {
 
 export const DEFAULT_SETTINGS: Settings = {
   timers: { rollSeconds: 3, turnSeconds: 45, revealSeconds: 8, chaosSeconds: 4, roundEndSeconds: 12 },
-  dice: { start: 5 },
+  dice: { start: 6 }, // Phil 2026-12-19: six, not five
   sips: { out: 1, worst: 1 },
   game: { minPlayers: 2, maxPlayers: 8, rounds: 3 },
   cards: {
@@ -37,10 +37,13 @@ export const DEFAULT_SETTINGS: Settings = {
     exactlyBonus: [30, 15, 5],
     families: Array(24).fill(1),
     curseCurve: [0, 1, 2, 4, 8, 15, 30, 55, 90],
-    powerRarity: [[5, 10, 25, 30, 30], [25, 25, 30, 15, 5], [58, 25, 12, 4, 1], [80, 15, 4, 0.8, 0.2], [92, 7, 0.8, 0.15, 0.05]],
+    // Phil 2026-12-19: even at equal dice a wild card must always be possible.
+    powerRarity: [[5, 10, 25, 30, 30], [20, 25, 28, 17, 10], [40, 27, 18, 10, 5], [60, 22, 11, 5, 2], [75, 15, 6, 3, 1]],
     curseRarity: [[95, 5, 0, 0, 0], [82, 14, 4, 0, 0], [65, 23, 9, 2.5, 0.5], [35, 30, 20, 12, 3], [3, 7, 20, 30, 40]],
   },
 };
+
+const OLD_POWER_RARITY = [[5, 10, 25, 30, 30], [25, 25, 30, 15, 5], [58, 25, 12, 4, 1], [80, 15, 4, 0.8, 0.2], [92, 7, 0.8, 0.15, 0.05]];
 
 const json = (data: unknown, status = 200) =>
   new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json" } });
@@ -57,6 +60,10 @@ function merge<T>(base: T, patch: any): T {
 export class Config extends DurableObject<Env> {
   async get(): Promise<Settings> {
     const saved = await this.ctx.storage.get<Settings>("settings");
+    // Saved before the rarity update with the old, too careful default: take the new default.
+    // Phil 2026-12-19: start with six dice. Settings saved with the old five move up once; later admin changes stay.
+    if (saved && !(await this.ctx.storage.get("six"))) { if (saved.dice?.start === 5) saved.dice.start = 6; await this.ctx.storage.put("six", true); await this.ctx.storage.put("settings", saved); }
+    if (saved?.cards?.powerRarity && JSON.stringify(saved.cards.powerRarity) === JSON.stringify(OLD_POWER_RARITY)) saved.cards.powerRarity = DEFAULT_SETTINGS.cards.powerRarity;
     return merge(DEFAULT_SETTINGS, saved ?? {});
   }
 
