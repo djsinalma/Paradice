@@ -68,21 +68,21 @@ export const AVATARS = [
   },
   {
     "id": "bonekick",
-    "name": "Bonekick",
+    "name": "DJ Bonekick",
     "tag": "Listed in Berlin's Top 10 DJs. By himself, and only himself",
     "crown": "king"
   },
   {
     "id": "acrobatic-anna",
-    "name": "Acrobatic Anna",
+    "name": "Anna",
     "tag": "Best moves, right behind the decks",
     "crown": "queen"
   },
   {
-    "id": "rambling-rosalie",
-    "name": "Rambling Rosalie",
-    "tag": "Long story short... it's not short",
-    "crown": "queen"
+    "id": "paulie",
+    "name": "Paulie",
+    "tag": "Best gem dealer in town",
+    "crown": "king"
   },
   {
     "id": "ursa",
