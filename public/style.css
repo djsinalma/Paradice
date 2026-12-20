@@ -1032,6 +1032,7 @@ body.is-present[data-bg="game"] .bg__felt::before { background: radial-gradient(
 .cup__dice { position: relative; inset: auto; min-height: 270px; align-content: flex-end; padding: 96px 12px 18px; row-gap: 10px; }
 .cup:not(.is-lifted) .cup__dice { opacity: 0; transition: opacity 0.2s; }
 .cup.is-lifted .cup__cup { transform: translateY(-62%) rotate(-7deg); }
-/* Phil 2026-12-20: the sticky HUD must fully cover what scrolls under it (seats showed through on iPhone). */
-body:not(.is-home) .hud { background: #100c16; -webkit-backdrop-filter: none; backdrop-filter: none; box-shadow: 0 0 0 100vmax #100c16; clip-path: inset(0 -100vmax -3px); }
-body:not(.is-home) .is-myturn .hud { box-shadow: 0 0 0 100vmax #100c16; border-bottom: 2px solid var(--pink); }
+/* Phil 2026-12-20: on iPhone the see-through sticky HUD slid over the seats while scrolling. The HUD now
+   scrolls with the page and is solid, so nothing can sit on top of it. */
+body:not(.is-home):not(.is-present) .hud { position: relative; top: auto; background: #100c16; -webkit-backdrop-filter: none; backdrop-filter: none; border-radius: 14px; padding: 10px 12px 8px; }
+body:not(.is-home):not(.is-present) .hud-wrap { position: relative; z-index: 5; }
