@@ -67,9 +67,9 @@ export const AVATARS = [
     "crown": "king"
   },
   {
-    "id": "promiscuous-phil",
-    "name": "Promiscuous P",
-    "tag": "Shirt off by the second drop",
+    "id": "bonekick",
+    "name": "Bonekick",
+    "tag": "Listed in Berlin's Top 10 DJs. By himself, and only himself",
     "crown": "king"
   },
   {
