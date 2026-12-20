@@ -1,5 +1,6 @@
 // Sin Alma game FX: Sin Radio (Phil's releases on shuffle), pixel sound effects, haptics and tactile gestures.
-// Shared by all Sin Alma games. Keep the radio, UI and helpers identical; only the game-specific SFX/patterns differ.
+// Part of the Sin Alma Game Kit (github.com/djsinalma/sin-alma-game-kit). Edit it there, never in a game:
+// games add their own sounds and vibration patterns with Fx.register({ sounds, patterns }).
 //
 // Sound needs one tap or key press first (browser autoplay rules); the big screen shows a "Click for sound" button.
 // Settings (mute, music volume, effects volume, vibration) are remembered per device and per role:
@@ -303,20 +304,11 @@ const SFX = {
   shot: (t) => { for (let i = 0; i < 3; i++) { blip("square", 988, t + i * 0.24, 0.11, 0.12); blip("square", 740, t + i * 0.24 + 0.12, 0.11, 0.12); } },
   crown: (t) => [1319, 1568, 2093, 2637, 2093, 2637].forEach((f, i) => blip("triangle", f, t + i * 0.06, 0.18, 0.1)),
   scratch: (t) => noise(t, 0.05, 0.12, 2500 + Math.random() * 2500, 1800, 3),
-  // PARADICE: dice cup rattle, dice landing on the table, bid, calls, the chaos soul claim.
-  rattle: (t) => { for (let i = 0; i < 9; i++) noise(t + i * 0.055 + Math.random() * 0.02, 0.04, 0.22, 1800 + Math.random() * 2200, 1200, 4); },
-  clack: (t) => { for (let i = 0; i < 4; i++) { noise(t + i * 0.07 + Math.random() * 0.03, 0.05, 0.3, 3200, 900, 5); blip("triangle", 520 + Math.random() * 300, t + i * 0.07, 0.04, 0.06); } },
-  bid: (t) => { blip("square", 660, t, 0.06, 0.1); blip("square", 990, t + 0.06, 0.09, 0.1); },
-  call: (t) => { blip("sawtooth", 140, t, 0.35, 0.16, 70); noise(t, 0.3, 0.35, 400, 6000, 1.5); },
-  gain: (t) => [784, 988, 1319, 1568].forEach((f, i) => blip("triangle", f, t + i * 0.07, 0.16, 0.12)),
-  lose: (t) => { blip("square", 392, t, 0.14, 0.12, 330); blip("square", 262, t + 0.15, 0.3, 0.12, 196); },
-  naughty: (t) => { blip("triangle", 523, t, 0.12, 0.12, 784); blip("triangle", 784, t + 0.12, 0.1, 0.12); blip("sine", 1568, t + 0.24, 0.35, 0.1, 1175); noise(t + 0.2, 0.3, 0.12, 4000, 9000, 3); },
-  soul: (t) => { blip("sawtooth", 70, t, 1.4, 0.2, 35); noise(t, 1.2, 0.45, 200, 9000, 2); [1047, 1319, 1568, 2093].forEach((f, i) => blip("triangle", f, t + 0.9 + i * 0.09, 0.3, 0.12)); blip("sine", 120, t + 0.85, 0.7, 0.9, 30); },
 };
 
 // ---- haptics ------------------------------------------------------------------------------
 const PATTERNS = {
-  tap: 8, select: 14, rattle: [18, 30, 18, 30, 18, 30, 18], clack: [10, 40, 25], bid: 14, call: [70, 40, 30], gain: [20, 40, 20, 40, 120], lose: [90, 50, 90], soul: [40, 30, 40, 30, 40, 30, 300], naughty: [30, 60, 30, 60, 120], lock: [22, 40, 34], join: [15, 60, 15], tick: 6, hurry: [14, 90, 14],
+  tap: 8, select: 14, lock: [22, 40, 34], join: [15, 60, 15], tick: 6, hurry: [14, 90, 14],
   reveal: [30, 50, 30, 50, 90], win: [60, 40, 60, 40, 220], wrong: [80, 60, 120], shot: [220, 90, 220, 90, 220],
   crown: [20, 30, 20, 30, 20, 30, 140], scratch: 4, swipe: 18, drop: [10, 30, 10, 30, 10, 30, 160],
 };
@@ -354,6 +346,17 @@ export function sfx(name, delay = 0) {
   if (!c || c.state !== "running") return;
   SFX[name](c.currentTime + 0.005 + delay);
   log("sfx", name);
+}
+
+/**
+ * Game-specific sounds and vibration patterns, e.g.
+ * Fx.register({ sounds: { boom: (t, k) => k.noise(t, 0.7, 0.55, 1800, 90, 0.8) }, patterns: { boom: [60, 30, 90] } }).
+ * A sound gets (time, kit) where kit = { blip, noise, sfx } so it can build on the shared synth voices.
+ */
+export function register({ sounds = {}, patterns = {} } = {}) {
+  const kit = { blip, noise, sfx: SFX };
+  for (const [k, fn] of Object.entries(sounds)) SFX[k] = (t) => fn(t, kit);
+  Object.assign(PATTERNS, patterns);
 }
 
 /** Feedback for something the player did: sound + vibration. */
@@ -443,6 +446,10 @@ export function mount() {
   box.querySelector(".fx-bb__keys").append(key("Previous track", "Previous track (B)", ICON_PREV, () => prev()), el("i", { "aria-hidden": "true" }), key("Next track", "Next track (N)", ICON_NEXT, () => next()));
   box.prepend(btn);
   const lcd = box.querySelector(".fx-bb__txt > span");
+  // Phones get a small glass pill (top right) instead of the boombox; the big screen keeps the boombox.
+  const pillTxt = el("span", { class: "fx-pill__txt" }, "Radio");
+  const pill = el("button", { class: "fx-pill", type: "button", "aria-haspopup": "dialog", "aria-expanded": "false", "aria-label": "Open sound settings" },
+    el("span", { class: "fx-pill__dot", "aria-hidden": "true" }), pillTxt);
   const slider = (key, label) => {
     const input = el("input", { type: "range", min: "0", max: "100", step: "1", "aria-label": label });
     const val = el("span", { class: "fx-val pixel" });
@@ -465,9 +472,11 @@ export function mount() {
     track, hint, music.row, effects.row, hapRow);
   const unlockBtn = el("button", { class: "fx-unlock", type: "button", hidden: "", onclick: () => unlock() }, el("span", { html: ICON_ON }), " Click for sound");
   const np = el("div", { class: "fx-np", hidden: "", "aria-live": "polite" }, el("span", { class: "fx-np__k pixel" }, "sin radio · now playing"), el("span", { class: "fx-np__t" }), el("span", { class: "fx-np__a" }));
-  const close = () => { panel.hidden = true; btn.setAttribute("aria-expanded", "false"); };
-  btn.addEventListener("click", (e) => { e.stopPropagation(); panel.hidden = !panel.hidden; btn.setAttribute("aria-expanded", String(!panel.hidden)); });
-  document.addEventListener("click", (e) => { if (!panel.hidden && !panel.contains(e.target) && e.target !== btn) close(); });
+  const close = () => { panel.hidden = true; btn.setAttribute("aria-expanded", "false"); pill.setAttribute("aria-expanded", "false"); };
+  const toggle = (e) => { e.stopPropagation(); panel.hidden = !panel.hidden; btn.setAttribute("aria-expanded", String(!panel.hidden)); pill.setAttribute("aria-expanded", String(!panel.hidden)); };
+  btn.addEventListener("click", toggle);
+  pill.addEventListener("click", toggle);
+  document.addEventListener("click", (e) => { if (!panel.hidden && !panel.contains(e.target) && e.target !== btn && !pill.contains(e.target)) close(); });
   document.addEventListener("keydown", (e) => {
     if (e.target.closest?.("input:not([type=range]):not([type=checkbox]),textarea") || e.metaKey || e.ctrlKey || e.altKey) return;
     if (e.key === "Escape") close();
@@ -476,7 +485,7 @@ export function mount() {
     if (k === "n") next();
     if (k === "b") prev();
   });
-  document.body.append(el("div", { class: "fx" }, np, unlockBtn, panel, box));
+  document.body.append(el("div", { class: "fx" }, np, unlockBtn, panel, box), pill);
   // Speakers pump with the bass while the radio plays (one rAF loop, idle when nothing plays or the tab is hidden).
   const pump = () => {
     const v = (document.hidden ? 0 : level()).toFixed(2);
@@ -507,6 +516,10 @@ export function mount() {
       const txt = talking ? "on air · live from berlin" : np ? `${np.title} · ${np.artist}` : s.muted ? "muted" : !musicOn() ? "radio off" : "tune in";
       if (lcd.textContent !== txt) { lcd.textContent = txt; lcd.parentElement.classList.toggle("is-scroll", txt.length > 11); lcd.style.setProperty("--n", txt.length); }
       box.classList.toggle("is-playing", !!np);
+      pill.classList.toggle("is-playing", !!np);
+      pill.classList.toggle("is-off", s.muted || (s.music <= 0.001 && s.sfx <= 0.001));
+      const pt = np ? np.title : s.muted ? "Muted" : "Radio";
+      if (pillTxt.textContent !== pt) pillTxt.textContent = pt;
       track.hidden = !np;
       if (np) { title.textContent = np.title; artist.textContent = np.artist; }
       hint.textContent = np ? "" : s.muted ? "Muted." : !wantRadio ? "The radio starts when you join a room." : s.music <= 0.001

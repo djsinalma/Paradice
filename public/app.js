@@ -2,14 +2,15 @@
 // this file only renders state and sends player actions.
 
 // Must match src/build.ts. A different server build makes the page reload itself.
-const BUILD = "2026-12-20.1";
+const BUILD = "2026-12-20.2";
 
-import * as Fx from "/fx.js?v=2026-12-20.1";
+import * as Fx from "/kit/fx.js?v=2026-12-20.2";
+import { h, toast, confetti, qrSvg, keepAwake, toggleFullscreen } from "/kit/kit.js?v=2026-12-20.2";
+import * as Stage from "/kit/stage.js?v=2026-12-20.2";
 // Sin Radio lives on sinlash (one playlist for all the games).
 Fx.setRadio("https://sinlash.sinalma-official.workers.dev/audio/radio.json");
 
 const $app = document.getElementById("app");
-const $toast = document.getElementById("toast");
 const params = new URLSearchParams(location.search);
 // When embedded in the shop, the theme passes the page URL so invite links point to the shop.
 const SHARE_BASE = params.get("share") || location.origin + location.pathname;
@@ -25,18 +26,6 @@ let wantSocket = false;
 let ui = { confettiGame: null };
 
 // ---- helpers ------------------------------------------------------------------
-function h(tag, attrs = {}, ...kids) {
-  const el = document.createElement(tag);
-  for (const [k, v] of Object.entries(attrs || {})) {
-    if (v == null || v === false) continue;
-    if (k === "class") el.className = v;
-    else if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
-    else if (k === "html") el.innerHTML = v; // only ever used with static strings
-    else el.setAttribute(k, v === true ? "" : v);
-  }
-  for (const kid of kids.flat()) if (kid != null && kid !== false) el.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
-  return el;
-}
 const pad2 = (n) => String(n).padStart(2, "0");
 const me = () => state?.players.find((p) => p.id === state.me);
 const isHost = () => state && state.hostId === state.me;
@@ -155,12 +144,6 @@ const ROSTER = [
 ];
 
 
-function toast(msg, ms = 2600) {
-  $toast.textContent = msg;
-  $toast.hidden = false;
-  clearTimeout(toast.t);
-  toast.t = setTimeout(() => ($toast.hidden = true), ms);
-}
 
 function saveSession() { if (session) localStorage.setItem("pdice:" + session.code, JSON.stringify(session)); localStorage.setItem("pdice:name", session?.name || ""); }
 function loadSession(code) { try { return JSON.parse(localStorage.getItem("pdice:" + code) || "null"); } catch { return null; } }
@@ -191,9 +174,11 @@ function connect() {
       clockOffset = msg.serverNow - Date.now();
       const prev = state;
       state = msg;
+      if (state.screen) stageOnState(prev, state);
       render(prev);
       fxOnState(prev, state);
     }
+    else if (msg.t === "react") stageOnReact(msg);
     else if (msg.t === "error") {
       if (msg.code === "no_room" || msg.code === "full") { leave(); toast(msg.message, 4000); }
       else toast(msg.message);
@@ -252,23 +237,10 @@ function tick() {
     s.classList.toggle("low", n <= 10);
   });
   fxTick(Math.ceil(left / 1000));
+  if (state.screen) Stage.tense(["bid"].includes(state.phase) && left > 0 && left <= 5500);
 }
 requestAnimationFrame(tick);
 
-function confetti() {
-  const box = h("div", { class: "confetti", "aria-hidden": "true" });
-  const colors = ["#fc048c", "#00e0ff", "#ffffff", "#fc048c"];
-  for (let i = 0; i < 70; i++) {
-    const s = h("i");
-    s.style.left = Math.random() * 100 + "vw";
-    s.style.background = colors[i % colors.length];
-    s.style.animationDuration = 2.2 + Math.random() * 2.5 + "s";
-    s.style.animationDelay = Math.random() * 0.8 + "s";
-    box.append(s);
-  }
-  document.body.append(box);
-  setTimeout(() => box.remove(), 6000);
-}
 
 
 
@@ -302,14 +274,6 @@ function tvIcon(cls = "") { const el = h("span", { class: `tv ${cls}` }); el.inn
 const presentUrl = (code) => `${location.origin}/?present=${code}${params.get("share") ? "&share=" + encodeURIComponent(params.get("share")) : ""}`;
 const joinUrl = () => `${SHARE_BASE}${SHARE_BASE.includes("?") ? "&" : "?"}room=${state.code}`;
 const shortUrl = (u) => { try { const x = new URL(u); return (x.host + x.pathname).replace(/\/$/, ""); } catch { return u; } };
-function qrSvg(text) {
-  if (typeof qrcode !== "function") return "";
-  const qr = qrcode(0, "M"); qr.addData(text); qr.make();
-  const n = qr.getModuleCount(), q = 2;
-  let d = "";
-  for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) if (qr.isDark(r, c)) d += `M${c + q} ${r + q}h1v1h-1z`;
-  return `<svg viewBox="0 0 ${n + q * 2} ${n + q * 2}" shape-rendering="crispEdges" role="img" aria-label="QR code to join"><rect width="100%" height="100%" fill="#fff"/><path d="${d}" fill="#121212"/></svg>`;
-}
 
 // Chip in the phone lobby: open the room on a TV, and see whether a screen is connected.
 function presentChip() {
@@ -359,14 +323,7 @@ function startPresent(code) {
 }
 
 // Keep the TV from going to sleep while the game runs.
-async function keepAwake() {
-  try { keepAwake.lock = await navigator.wakeLock?.request("screen"); } catch { /* not supported */ }
-}
 document.addEventListener("visibilitychange", () => { if (session?.present && document.visibilityState === "visible") keepAwake(); });
-function toggleFullscreen() {
-  if (document.fullscreenElement) document.exitFullscreen?.();
-  else document.documentElement.requestFullscreen?.().catch(() => {});
-}
 document.addEventListener("keydown", (e) => { if (session?.present && (e.key === "f" || e.key === "F") && !e.target.closest?.("input,textarea")) toggleFullscreen(); });
 
 
@@ -515,10 +472,7 @@ function renderHome() {
       h("summary", { class: "row", style: "justify-content:space-between" }, h("span", { class: "eyebrow" }, "How to play"), h("span", { class: "pixel muted" }, "+")),
       rulesList(),
     ),
-    h("button", { class: "card present-entry", onclick: () => renderPresentSetup() },
-      tvIcon("tv--lg"),
-      h("span", {}, h("span", { class: "eyebrow" }, "Presentation Mode"), h("span", { class: "present-entry__txt" }, "Put the table on a TV or beamer. Everyone rolls on their phone, the big screen shows the bids and the reveal.")),
-      h("span", { class: "pixel muted" }, ">")),
+    h("button", { class: "present-line", onclick: () => renderPresentSetup() }, tvIcon(), h("span", {}, "On a TV or beamer? ", h("b", {}, "Presentation Mode"))),
     h("p", { class: "foot" }, h("a", { href: "https://sinalma.berlin", target: "_blank", rel: "noopener" }, "a sin alma game · sin in paradise")),
   ));
 }
@@ -1327,6 +1281,8 @@ function pRoundEnd() {
       state.totalRounds > 1 ? h("div", { class: "pres__aside" }, h("span", { class: "pres__h" }, "championship"), standingsEl({ tv: true })) : null));
 }
 function pFinal() {
+  const reel = stageReel();
+  if (reel) return reel;
   if (ui.confettiGame !== state.gameNo) { ui.confettiGame = state.gameNo; setTimeout(confetti, 200); }
   return pFrame("final",
     h("div", { class: "pres__cols" },
@@ -1352,7 +1308,9 @@ function renderPresent(prev) {
   const view = { lobby: pLobby, roll: pGame, prep: pPrep, draft: pDraft, bid: pGame, reveal: pReveal, roundEnd: pRoundEnd, final: pFinal }[state.phase];
   const el = view();
   if (samePhase) el.classList.add("no-anim");
+  if (!samePhase) stageCut(el);
   $app.replaceChildren(el);
+  el.start?.();
   afterRender(prev);
 }
 
@@ -1465,6 +1423,8 @@ function render(prev) {
   const view = { lobby: renderLobby, roll: renderRoll, prep: renderPrep, draft: renderDraft, bid: renderBid, reveal: renderReveal, roundEnd: renderRoundEnd, final: renderFinal }[state.phase];
   const el = view();
   if (prevPhase === newPhase) el.classList.add("no-anim");
+  // A TV is watching: phones get a reaction strip that throws emojis onto the big screen.
+  if (state.screens && state.phase !== "lobby") el.append(Stage.reactBar((e) => send({ t: "react", e })));
   $app.replaceChildren(el);
   if (prevPhase !== newPhase) window.scrollTo({ top: 0 });
   afterRender(prev);
@@ -1474,7 +1434,22 @@ function render(prev) {
 const bootCode = (params.get("room") || "").toUpperCase();
 const presentCode = (params.get("present") || "").toUpperCase().replace(/[^A-Z]/g, "");
 const saved = bootCode && loadSession(bootCode);
+// PARADICE sounds on top of the kit: dice cup rattle, dice landing, bid, calls, the chaos soul claim.
+Fx.register({
+  sounds: {
+    rattle: (t, k) => { for (let i = 0; i < 9; i++) k.noise(t + i * 0.055 + Math.random() * 0.02, 0.04, 0.22, 1800 + Math.random() * 2200, 1200, 4); },
+    clack: (t, k) => { for (let i = 0; i < 4; i++) { k.noise(t + i * 0.07 + Math.random() * 0.03, 0.05, 0.3, 3200, 900, 5); k.blip("triangle", 520 + Math.random() * 300, t + i * 0.07, 0.04, 0.06); } },
+    bid: (t, k) => { k.blip("square", 660, t, 0.06, 0.1); k.blip("square", 990, t + 0.06, 0.09, 0.1); },
+    call: (t, k) => { k.blip("sawtooth", 140, t, 0.35, 0.16, 70); k.noise(t, 0.3, 0.35, 400, 6000, 1.5); },
+    gain: (t, k) => [784, 988, 1319, 1568].forEach((f, i) => k.blip("triangle", f, t + i * 0.07, 0.16, 0.12)),
+    lose: (t, k) => { k.blip("square", 392, t, 0.14, 0.12, 330); k.blip("square", 262, t + 0.15, 0.3, 0.12, 196); },
+    naughty: (t, k) => { k.blip("triangle", 523, t, 0.12, 0.12, 784); k.blip("triangle", 784, t + 0.12, 0.1, 0.12); k.blip("sine", 1568, t + 0.24, 0.35, 0.1, 1175); k.noise(t + 0.2, 0.3, 0.12, 4000, 9000, 3); },
+    soul: (t, k) => { k.blip("sawtooth", 70, t, 1.4, 0.2, 35); k.noise(t, 1.2, 0.45, 200, 9000, 2); [1047, 1319, 1568, 2093].forEach((f, i) => k.blip("triangle", f, t + 0.9 + i * 0.09, 0.3, 0.12)); k.blip("sine", 120, t + 0.85, 0.7, 0.9, 30); },
+  },
+  patterns: { rattle: [18, 30, 18, 30, 18, 30, 18], clack: [10, 40, 25], bid: 14, call: [70, 40, 30], gain: [20, 40, 20, 40, 120], lose: [90, 50, 90], soul: [40, 30, 40, 30, 40, 30, 300], naughty: [30, 60, 30, 60, 120] },
+});
 Fx.mount();
+Stage.mount({ level: Fx.level });
 Fx.autoTap();
 if (presentCode.length === 4) startPresent(presentCode);
 else if (params.has("present")) renderPresentSetup();
@@ -1483,3 +1458,64 @@ setInterval(() => { if (ws?.readyState === 1) ws.send(JSON.stringify({ t: "ping"
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible" && session && wantSocket && (!ws || ws.readyState >= 2)) { retry = 0; connect(); }
 });
+
+// ---- TV stage (camera, lights, live reactions, moments of the night; see stage.js) ------
+// stageMove(), stageOnState() and STAGE_GAME are this game's part; the rest is the same in every game.
+const stagePlayer = (id) => state.players.find((p) => p.id === id);
+const stageWho = (ids, s = state) => ids.map((id) => s.players.find((p) => p.id === id)).filter(Boolean).map((p) => ({ name: p.name, avatar: p.avatar }));
+function stageCut(el) {
+  const [move, flash, mood] = stageMove();
+  Stage.mood(mood);
+  if (move && !el.classList.contains("stg-reel")) Stage.cut(el, move, { flash });
+}
+function stageNight() {
+  const key = `${STAGE_GAME}:${state.code}:${state.gameNo}`;
+  if (ui.night?.key !== key) ui.night = Stage.night(key);
+  return ui.night;
+}
+function stageOnReact(msg) {
+  if (!state?.screen) return;
+  Stage.react(stagePlayer(msg.pid), msg.e, avSrc);
+  if (state.phase !== "lobby") stageNight().react(msg.e);
+  const now = Date.now();
+  if (now - (stageOnReact.at || 0) > 220) { stageOnReact.at = now; Fx.sfx("tap"); }
+}
+// Final on the TV: first the replay of the night's best moments, then the podium.
+function stageReel() {
+  const key = `${state.code}:${state.gameNo}`;
+  if (ui.reelDone === key) return null;
+  if (ui.reel?.key === key) return ui.reel;
+  const night = stageNight();
+  const best = night.reel(3).filter((m) => m.kind !== "pending");
+  if (!best.length) { ui.reelDone = key; return null; }
+  ui.reel = Stage.reel(best, { avatarSrc: avSrc, brand: STAGE_BRAND, onDone: () => { ui.reelDone = key; ui.reel = null; screenKey = ""; render(); } });
+  ui.reel.key = key;
+  return ui.reel;
+}
+const STAGE_GAME = "paradice";
+const STAGE_BRAND = "paradice · tonight";
+function stageMove() {
+  const ph = state.phase;
+  const move = { roll: "dolly", prep: "whip", draft: "pan", bid: "pan", reveal: "crash", roundEnd: "crane", final: "crane" }[ph];
+  const mood = ph === "lobby" ? "off" : ph === "reveal" ? "spot" : ph === "final" ? "party" : "sweep";
+  return [move, ph === "reveal" ? "pink" : null, mood];
+}
+// Every showdown is a moment: a liar caught, a spot-on EXACTLY, and a knockout are what people talk about later.
+function stageOnState(prev, s) {
+  const r = s.round;
+  if (!r || !["bid", "reveal"].includes(s.phase)) return;
+  const id = `${s.roundNo}:${r.hand}`;
+  const night = stageNight();
+  const eyebrow = `round ${s.roundNo} · hand ${r.hand + 1}`;
+  if (s.phase === "bid") { if (prev?.phase !== "bid" || prev?.round?.hand !== r.hand) night.moment(id, { kind: "pending", eyebrow, title: "", text: "" }); return; }
+  const sh = r.show;
+  if (!sh || (prev?.phase === "reveal" && prev?.round?.hand === r.hand)) return;
+  const bid = bidText(sh.bid);
+  const call = sh.kind === "bluff" ? "BLUFF" : "EXACTLY";
+  const text = `${nameOf(sh.caller)} called ${call} on ${nameOf(sh.bidder)}'s ${bid}. There were ${sh.count}.`;
+  const out = sh.out ? ` · ${nameOf(sh.out)} is out` : "";
+  const m = sh.kind === "bluff"
+    ? sh.correct ? { kind: "holds", title: "the bid holds", people: [sh.bidder], drama: 1 } : { kind: "caught", title: `${nameOf(sh.bidder)} caught lying`, people: [sh.caller, sh.bidder], drama: 3 }
+    : sh.correct ? { kind: "exact", title: `${nameOf(sh.caller)}: spot on`, people: [sh.caller], drama: 4 } : { kind: "missed", title: "not exactly", people: [sh.caller], drama: 0 };
+  night.moment(id, { ...m, eyebrow: eyebrow + out, text, people: stageWho(m.people, s), drama: m.drama + (sh.out ? 2 : 0) });
+}
