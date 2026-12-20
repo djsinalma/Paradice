@@ -2,11 +2,11 @@
 // this file only renders state and sends player actions.
 
 // Must match src/build.ts. A different server build makes the page reload itself.
-const BUILD = "2026-12-20.5";
+const BUILD = "2026-12-20.6";
 
-import * as Fx from "/kit/fx.js?v=2026-12-20.5";
-import { h, toast, confetti, qrSvg, keepAwake, toggleFullscreen } from "/kit/kit.js?v=2026-12-20.5";
-import * as Stage from "/kit/stage.js?v=2026-12-20.5";
+import * as Fx from "/kit/fx.js?v=2026-12-20.6";
+import { h, toast, confetti, qrSvg, keepAwake, toggleFullscreen } from "/kit/kit.js?v=2026-12-20.6";
+import * as Stage from "/kit/stage.js?v=2026-12-20.6";
 // Sin Radio lives on sinlash (one playlist for all the games).
 Fx.setRadio("https://sinlash.sinalma-official.workers.dev/audio/radio.json");
 
@@ -113,21 +113,21 @@ const ROSTER = [
   },
   {
     "id": "bonekick",
-    "name": "Bonekick",
+    "name": "DJ Bonekick",
     "tag": "Listed in Berlin's Top 10 DJs. By himself, and only himself",
     "crown": "king"
   },
   {
     "id": "acrobatic-anna",
-    "name": "Acrobatic Anna",
+    "name": "Anna",
     "tag": "Best moves, right behind the decks",
     "crown": "queen"
   },
   {
-    "id": "rambling-rosalie",
-    "name": "Rambling Rosalie",
-    "tag": "Long story short... it's not short",
-    "crown": "queen"
+    "id": "paulie",
+    "name": "Paulie",
+    "tag": "Best gem dealer in town",
+    "crown": "king"
   },
   {
     "id": "ursa",
