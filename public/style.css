@@ -1026,3 +1026,12 @@ body.is-present[data-bg="game"] .bg__felt::before { background: radial-gradient(
 .oval .chaosev li { font-size: calc(var(--u) * 1.8); padding: calc(var(--u) * 0.6) calc(var(--u) * 1.4); background: #121212; border-color: var(--cyan); box-shadow: 0 0 calc(var(--u) * 2) rgba(0, 224, 255, 0.5); }
 .btn--reverse { width: 100%; margin-top: 8px; border-color: var(--cyan); color: var(--cyan); }
 .own-bid { margin: 8px 0 0; text-align: center; font-family: var(--pixel); font-size: 10px; color: var(--cyan); text-transform: uppercase; animation: neon 1.6s steps(1) infinite; }
+
+/* Phil 2026-12-20: longer cup tray, dice land well below the lifted cup (6+ dice wrap to two rows). */
+.cup { height: auto; min-height: 270px; }
+.cup__dice { position: relative; inset: auto; min-height: 270px; align-content: flex-end; padding: 96px 12px 18px; row-gap: 10px; }
+.cup:not(.is-lifted) .cup__dice { opacity: 0; transition: opacity 0.2s; }
+.cup.is-lifted .cup__cup { transform: translateY(-62%) rotate(-7deg); }
+/* Phil 2026-12-20: the sticky HUD must fully cover what scrolls under it (seats showed through on iPhone). */
+body:not(.is-home) .hud { background: #100c16; -webkit-backdrop-filter: none; backdrop-filter: none; box-shadow: 0 0 0 100vmax #100c16; clip-path: inset(0 -100vmax -3px); }
+body:not(.is-home) .is-myturn .hud { box-shadow: 0 0 0 100vmax #100c16; border-bottom: 2px solid var(--pink); }
