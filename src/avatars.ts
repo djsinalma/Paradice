@@ -68,7 +68,7 @@ export const AVATARS = [
   },
   {
     "id": "bonekick",
-    "name": "DJ Bonekick",
+    "name": "Glitterkick",
     "tag": "Listed in Berlin's Top 10 DJs. By himself, and only himself",
     "crown": "king"
   },

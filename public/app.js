@@ -2,11 +2,11 @@
 // this file only renders state and sends player actions.
 
 // Must match src/build.ts. A different server build makes the page reload itself.
-const BUILD = "2026-12-20.6";
+const BUILD = "2026-12-21.1";
 
-import * as Fx from "/kit/fx.js?v=2026-12-20.6";
-import { h, toast, confetti, qrSvg, keepAwake, toggleFullscreen } from "/kit/kit.js?v=2026-12-20.6";
-import * as Stage from "/kit/stage.js?v=2026-12-20.6";
+import * as Fx from "/kit/fx.js?v=2026-12-21.1";
+import { h, toast, confetti, qrSvg, keepAwake, toggleFullscreen } from "/kit/kit.js?v=2026-12-21.1";
+import * as Stage from "/kit/stage.js?v=2026-12-21.1";
 // Sin Radio lives on sinlash (one playlist for all the games).
 Fx.setRadio("https://sinlash.sinalma-official.workers.dev/audio/radio.json");
 
@@ -113,7 +113,7 @@ const ROSTER = [
   },
   {
     "id": "bonekick",
-    "name": "DJ Bonekick",
+    "name": "Glitterkick",
     "tag": "Listed in Berlin's Top 10 DJs. By himself, and only himself",
     "crown": "king"
   },
