@@ -303,6 +303,7 @@ const SFX = {
   wrong: (t) => { blip("sawtooth", 196, t, 0.18, 0.12, 150); blip("sawtooth", 147, t + 0.2, 0.32, 0.12, 98); },
   shot: (t) => { for (let i = 0; i < 3; i++) { blip("square", 988, t + i * 0.24, 0.11, 0.12); blip("square", 740, t + i * 0.24 + 0.12, 0.11, 0.12); } },
   crown: (t) => [1319, 1568, 2093, 2637, 2093, 2637].forEach((f, i) => blip("triangle", f, t + i * 0.06, 0.18, 0.1)),
+  drip: (t) => { blip("sine", 520, t, 0.09, 0.16, 1250); blip("sine", 760, t + 0.09, 0.12, 0.1, 1500); noise(t, 0.12, 0.1, 1800, 600, 2); },
   scratch: (t) => noise(t, 0.05, 0.12, 2500 + Math.random() * 2500, 1800, 3),
 };
 
