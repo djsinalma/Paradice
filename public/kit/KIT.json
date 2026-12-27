@@ -1,6 +1,6 @@
 {
-  "version": "2.1.0",
-  "commit": "ccd8fab",
+  "version": "2.2.0",
+  "commit": "de48991",
   "note": "Copy of github.com/djsinalma/sin-alma-game-kit. Do not edit here: change the kit, then sync.",
   "files": {
     "fonts/LICENSES.txt": "587807e4ee2b5933",
@@ -10,7 +10,7 @@
     "fonts/sa-press-start-2p.woff2": "afec86997fdaf54a",
     "fx.css": "be6167d539b58e50",
     "fx.js": "9dabb0543f600f17",
-    "kit.css": "5720cfb1e7278490",
+    "kit.css": "5fa15298e7376b3b",
     "kit.js": "eaf5008170376c23",
     "qrcode.js": "80822d142b1dff80",
     "stage.css": "dd1f8f7178a31172",

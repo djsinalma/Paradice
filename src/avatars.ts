@@ -56,8 +56,8 @@ export const AVATARS = [
   },
   {
     "id": "horny-hannah",
-    "name": "Horny Hannah",
-    "tag": "Already flirting with the bouncer",
+    "name": "Ikki",
+    "tag": "Either flirting with you or thinking about Giftmord",
     "crown": "queen"
   },
   {

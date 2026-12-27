@@ -3,8 +3,8 @@
    A game sets its skin in its own style.css with the tokens under "skin" below, and keeps only its own screens there.
 
    Brand: #fc048c pink (every button) · #121212 night · #898989 subtle · #00e0ff cyan (sparingly: timers, secrets).
-   Type:  UI text and buttons in Inter Tight (close to Helvetica Now). The pixel font is seasoning only: room codes,
-          timers, points, tiny tags. Each game's own headline font (--head) is for the big moments. */
+   Type:  UI text and ghost buttons in Inter Tight (close to Helvetica Now). The pixel font is for every pink button,
+          room codes, timers, points and tiny tags. Each game's own headline font (--head) is for the big moments. */
 
 @font-face { font-family: "SA Pixel"; src: url("/kit/fonts/sa-press-start-2p.woff2") format("woff2"); font-display: swap; }
 @font-face { font-family: "SA Display"; src: url("/kit/fonts/sa-audiowide.woff2") format("woff2"); font-display: swap; }
@@ -127,10 +127,10 @@ select.input option { background: #1b1b1b; color: var(--text); }
 .counter { align-self: flex-end; }
 .counter.warn { color: var(--pink); }
 
-/* ---- buttons: brand pink with depth, a light sweep now and then, a soft spring on tap ---- */
+/* ---- buttons: brand pink with depth and the pixel font (every other button colour stays in the UI font), a light sweep now and then, a soft spring on tap ---- */
 .btn { position: relative; overflow: hidden; appearance: none; border: 0; cursor: pointer; border-radius: var(--r-sm); padding: 0 20px; min-height: 54px; width: 100%;
   display: inline-flex; align-items: center; justify-content: center; gap: 8px; text-decoration: none;
-  font: 650 16px/1.2 var(--ui); letter-spacing: 0.005em; color: #fff;
+  font: 400 13px/1.5 var(--pixel); letter-spacing: 0; text-transform: uppercase; text-wrap: balance; color: #fff;
   background: linear-gradient(180deg, var(--pink-hi), var(--pink) 55%, var(--pink-lo));
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35), 0 8px 26px rgba(252, 4, 140, 0.42);
   transition: transform 0.3s var(--spring), box-shadow 0.3s var(--ease), opacity 0.2s; }
@@ -139,10 +139,11 @@ select.input option { background: #1b1b1b; color: var(--text); }
 .btn:active:not(:disabled) { transform: scale(0.965); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.3), 0 3px 12px rgba(252, 4, 140, 0.4); }
 .btn:disabled { opacity: 0.38; cursor: not-allowed; box-shadow: none; }
 .btn:disabled::after { display: none; }
-.btn--ghost { background: rgba(255, 255, 255, 0.07); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.16); color: var(--text); }
+.btn--ghost { font: 650 16px/1.2 var(--ui); letter-spacing: 0.005em; text-transform: none; background: rgba(255, 255, 255, 0.07); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.16); color: var(--text); }
 .btn--ghost::after { display: none; }
 .btn--ghost:active:not(:disabled) { box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.24); }
-.btn--small { min-height: 36px; padding: 0 14px; font-size: 13px; width: auto; border-radius: 999px; }
+.btn--small { min-height: 36px; padding: 0 14px; font-size: 10px; width: auto; border-radius: 999px; }
+.btn--ghost.btn--small { font-size: 13px; }
 .link { background: none; border: 0; color: var(--subtle); text-decoration: underline; text-underline-offset: 3px; cursor: pointer; padding: 6px; font-size: 14px; }
 .link:disabled { opacity: 0.3; cursor: default; }
 .divider { display: flex; align-items: center; gap: 12px; color: var(--subtle); font: 500 13px var(--ui); text-transform: none; letter-spacing: 0; }
