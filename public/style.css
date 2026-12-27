@@ -545,7 +545,7 @@ body.is-present.is-chaos[data-bg="game"] .bg__shade { background: radial-gradien
 .draft__cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; align-items: start; padding-top: 10px; }
 .draft__swap .draft__held { display: grid; grid-template-columns: 1fr; gap: 8px; }
 .draft__cta { display: grid; gap: 8px; }
-.btn--curse { background: var(--cyan); color: #121212; }
+.btn--curse { font: 650 16px/1.2 var(--ui); text-transform: none; background: var(--cyan); color: #121212; }
 .draft-wait { align-items: center; }
 .draft-wait__t { font-family: var(--script); font-size: 30px; color: var(--pink); margin: 0; }
 .mycards summary { list-style: none; cursor: pointer; justify-content: space-between; }
